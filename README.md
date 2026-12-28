@@ -21,6 +21,8 @@ Codex Droid is an independent, self-hosted Android companion for [OpenAI Codex](
 
 **Try it first.** Install the APK and tap **Try offline demo**. Open the weekly forecast chat and pick a layout. All examples are fictional, run in memory and disappear when you leave the demo. No computer, account or network is needed for this preview.
 
+In a build from this branch, open **Reduce battery use** in the demo. Swipe across the table to compare columns or tap **Open** to keep the header in view. Tables and code blocks have their own copy buttons. In a connected chat, open an image and pinch or double-tap to zoom in on chart labels.
+
 ## Quick start
 
 For real tasks, use your own computer with Codex CLI, Python 3.11+ and [pipx](https://pipx.pypa.io/stable/installation/). The bridge is tested on Linux. It uses POSIX APIs. Native Windows is not supported. Use a trusted Wi-Fi network or a private network that connects your devices.

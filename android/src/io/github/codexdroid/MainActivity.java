@@ -918,6 +918,50 @@ public final class MainActivity extends LibraryActivity {
     }
   }
 
+  // The bridge cuts long replies into 4,800-character pieces, sometimes mid-row.
+  // Reassemble structured replies within the size of one history page, including
+  // the boundary with an already loaded continuation. Keep plain logs paged.
+  int prependMessages(JSONArray items) {
+    int previous = messages.size();
+    ArrayList<JSONObject> fresh = new ArrayList<>();
+    for (int i = 0; i < items.length(); i++) fresh.add(items.optJSONObject(i));
+    if (!messages.isEmpty() && messages.get(0).optBoolean("continuation"))
+      fresh.add(messages.remove(0));
+    for (int i = 0; i < fresh.size() - 1; i++) {
+      JSONObject first = fresh.get(i);
+      if (!"bot".equals(value(first, "role")) || !fresh.get(i + 1).optBoolean("continuation"))
+        continue;
+      StringBuilder text = new StringBuilder(value(first, "text"));
+      int end = i + 1;
+      while (end < fresh.size()) {
+        JSONObject next = fresh.get(end);
+        if (!next.optBoolean("continuation")
+            || !"bot".equals(value(next, "role"))
+            || next.has("images")) break;
+        String part = value(next, "text");
+        if (text.length() + part.length() > Markdown.PAGE_CHARS) break;
+        text.append(part);
+        end++;
+      }
+      if (end > i + 1 && Markdown.hasStructure(text)) {
+        fresh.set(
+            i,
+            obj(
+                "role",
+                "bot",
+                "text",
+                text.toString(),
+                "continuation",
+                first.optBoolean("continuation"),
+                "images",
+                first.optJSONArray("images")));
+        fresh.subList(i + 1, end).clear();
+      } else i = end - 1;
+    }
+    messages.addAll(0, fresh);
+    return messages.size() - previous;
+  }
+
   void readHistory(String cursor, boolean force) {
     if (tid.isEmpty() || fetching && !force) return;
     final boolean prepend = !cursor.isEmpty();
@@ -935,8 +979,7 @@ public final class MainActivity extends LibraryActivity {
               app.ui.post(
                   () -> {
                     if (!here(g) || !fetching || loading != request || !messages.isEmpty()) return;
-                    JSONArray items = array(cached, "messages");
-                    for (int i = 0; i < items.length(); i++) messages.add(items.optJSONObject(i));
+                    prependMessages(array(cached, "messages"));
                     showHistory();
                     toBottom();
                   });
@@ -959,9 +1002,7 @@ public final class MainActivity extends LibraryActivity {
             app.cache("lastThread", obj("id", key, "messages", items).toString());
             if (recorder == null && draft.transfers == 0) message("", false);
           }
-          ArrayList<JSONObject> fresh = new ArrayList<>();
-          for (int i = 0; i < items.length(); i++) fresh.add(items.optJSONObject(i));
-          messages.addAll(0, fresh);
+          int inserted = prependMessages(items);
           if (!prepend && !messages.isEmpty() && !provisional.isEmpty()) {
             JSONObject last = messages.get(messages.size() - 1);
             if (value(last, "role").equals("me")
@@ -969,7 +1010,7 @@ public final class MainActivity extends LibraryActivity {
           }
           showHistory();
           renderControls();
-          if (prepend) history.setSelectionFromTop(first + items.length(), scroll);
+          if (prepend) history.setSelectionFromTop(first + inserted, scroll);
           else toBottom();
         },
         e -> {
@@ -1067,27 +1108,32 @@ public final class MainActivity extends LibraryActivity {
   }
 
   void picture(JSONObject data) {
-    LinearLayout l = sheet(str(R.string.image));
     String name = value(data, "name");
-    ImageView image =
-        add(
-            l,
-            new ImageView(this),
-            MATCH,
-            Math.max(
-                120, (int) (getResources().getDisplayMetrics().heightPixels * .52f / density)));
-    image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+    LinearLayout l = viewer(name.isEmpty() ? str(R.string.image) : name);
+    ZoomImage image = add(l, new ZoomImage(this), MATCH, 0, 1);
     image.setContentDescription(name);
-    image.setBackground(bg(WALL, 12));
     TextView status = middle(description(l, str(R.string.loading_image)));
-    limit(description(l, name), 2);
-    primary(
-        l,
-        str(R.string.save_original),
-        () -> {
-          closeSheet();
-          saveTo(name, data);
-        });
+    LinearLayout tools = add(l, row(), MATCH, 50);
+    tools.setBackgroundColor(PANEL);
+    action(
+        tools,
+        "search",
+        str(R.string.toggle_zoom),
+        MINT,
+        () -> image.toggle(image.getWidth() / 2f, image.getHeight() / 2f));
+    add(
+        tools,
+        pill(
+            str(R.string.save_original),
+            MINT,
+            0,
+            () -> {
+              closeSheet();
+              saveTo(name, data);
+            }),
+        0,
+        MATCH,
+        1);
     loadImage(data, image, status, true);
   }
 
@@ -1106,7 +1152,8 @@ public final class MainActivity extends LibraryActivity {
 
   final class MessageView {
     LinearLayout wrapper = col(), bubble, head, links;
-    TextView from, content;
+    TextView from;
+    ReplyView content;
     Ink copy;
     JSONObject previous;
 
@@ -1125,11 +1172,8 @@ public final class MainActivity extends LibraryActivity {
                   () -> MainActivity.this.copy(value(previous, "text"))),
               34,
               30);
-      content = label(bubble, "", app.prefs.getInt("size", 16), TEXT, false);
-      content.setLineSpacing(dp(2.6f), 1.04f);
-      content.setTextIsSelectable(true);
-      content.setLinksClickable(true);
-      content.setLinkTextColor(BLUE);
+      content =
+          add(bubble, new ReplyView(MainActivity.this, app.prefs.getInt("size", 16)), MATCH, WRAP);
       links = add(bubble, col(), MATCH, WRAP);
       wrapper.setTag(this);
     }
@@ -1153,8 +1197,7 @@ public final class MainActivity extends LibraryActivity {
           (me ? str(R.string.you) : "Codex") + (continuation ? str(R.string.continued) : ""));
       from.setTextColor(me ? 0xff9ecab9 : MINT);
       String raw = value(j, "text");
-      content.setText(personal ? raw : format(raw), TextView.BufferType.SPANNABLE);
-      pad(content, 0, 3, personal ? 4 : 0, 0);
+      content.bind(raw, personal);
       links.removeAllViews();
       JSONArray images = array(j, "images");
       for (int i = 0; i < images.length(); i++) {

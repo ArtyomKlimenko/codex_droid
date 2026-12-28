@@ -39,6 +39,7 @@ Use a dedicated emulator for testing. A development key cannot install over a pu
 1. With networking disabled, try the offline demo, select a reply, switch folders, change effort and exit. It should return to setup without creating a device pairing.
 2. With a disposable profile and a trusted PC, pair once, restart Android and reopen the same chat. Revoke access and verify that the next server response returns the app to setup.
 3. Exercise a long reply, attachment round-trip, background question, cancellation and reconnection. Check both English and Russian at 360 dp width.
+4. In the **Reduce battery use** demo, swipe to the final column and open the table. Check the first column and the navigation arrows after rotating the phone. For longer replies, try a 150-row table and a fenced log over 4,800 characters. Verify that copying includes the last line and that you can zoom and pan a chart attachment.
 
 ## Release notes for maintainers
 

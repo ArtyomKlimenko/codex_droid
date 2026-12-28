@@ -210,9 +210,19 @@
     <string name="image">"Изображение"</string>
     <string name="loading_image">"Загружаю изображение…"</string>
     <string name="save_original">"Сохранить оригинал"</string>
+    <string name="toggle_zoom">"Увеличить или вписать в экран"</string>
     <string name="open_prefix">"Открыть "</string>
     <string name="downloading">"Загрузка…"</string>
     <string name="copy">"Копировать"</string>
+    <string name="code_block">"Код"</string>
+    <string name="text_chart">"Диаграмма"</string>
+    <string name="copy_code">"Копировать код"</string>
+    <string name="show_full_code">"Показать блок целиком"</string>
+    <string name="copy_table">"Копировать таблицу"</string>
+    <string name="previous_columns">"Предыдущие столбцы"</string>
+    <string name="next_columns">"Следующие столбцы"</string>
+    <string name="expand_table">"Открыть  ·  %1$d × %2$d"</string>
+    <string name="table_dimensions">"Таблица  ·  %1$d × %2$d"</string>
     <string name="you">"Вы"</string>
     <string name="continued">"  ·  продолжение"</string>
     <string name="file_label">"Файл · "</string>
@@ -333,6 +343,8 @@
     <string name="demo_folder3">"Личный сайт"</string>
     <string name="demo_title1">"Прогноз погоды на неделю"</string>
     <string name="demo_title2">"Снизить расход батареи"</string>
+    <string name="demo_intervals">"Как часто обновлять прогноз, чтобы сэкономить заряд?"</string>
+    <string name="demo_benchmark" formatted="false">"## Обновление прогноза\n\n| Режим | Интервал | Запросы/ч | Расход/ч | Заряд за сутки |\n| :--- | ---: | ---: | ---: | ---: |\n| Частый | 1 мин | 60 | 1,2% | 28,8% |\n| Обычный | 5 мин | 12 | 0,6% | 14,4% |\n| Эконом | 15 мин | 4 | 0,4% | 9,6% |\n\nВыбрал бы **5 минут**. В этом примере расход вдвое ниже, чем при ежеминутном обновлении."</string>
     <string name="demo_title3">"Экспорт в Markdown"</string>
     <string name="demo_title4">"Компактная строка поиска"</string>
     <string name="demo_title5">"Порядок в фотоархиве"</string>

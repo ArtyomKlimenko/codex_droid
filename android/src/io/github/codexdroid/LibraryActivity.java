@@ -806,18 +806,6 @@ abstract class LibraryActivity extends Ui {
     abstract void changed(String s);
   }
 
-  ListView list() {
-    ListView list = new ListView(this);
-    list.setDividerHeight(0);
-    list.setDivider(null);
-    list.setSelector(new ColorDrawable(0x10ffffff));
-    list.setCacheColorHint(Color.TRANSPARENT);
-    list.setClipToPadding(false);
-    list.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
-    list.setFastScrollEnabled(false);
-    return list;
-  }
-
   // Keep existing on-device selections, but never promote them above newer chats.
   boolean favorite(String tid) {
     return app.prefs.getBoolean("pin." + tid, false);
@@ -1170,10 +1158,10 @@ abstract class LibraryActivity extends Ui {
           }
           if (!result.isEmpty()) {
             section(w, str(R.string.reply));
-            TextView body = label(w, "", 15, TEXT, false);
-            body.setText(format(shortText(result, 7500)));
-            body.setTextIsSelectable(true);
-            body.setLineSpacing(dp(3), 1f);
+            ReplyView body = add(w, new ReplyView(this, 15), MATCH, WRAP);
+            body.bind(
+                shortText(result, Markdown.hasStructure(result) ? Markdown.PAGE_CHARS : 7500),
+                false);
             option(w, "copy", SUB, str(R.string.copy_reply), "", () -> copy(result));
           }
           JSONArray steps = array(j, "plan"), files = array(j, "changes"), logs = array(j, "logs");

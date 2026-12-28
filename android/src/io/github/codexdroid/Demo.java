@@ -37,6 +37,9 @@ final class Demo {
         message(id, "me", str(R.string.demo_prompt));
         message(id, "bot", str(R.string.demo_response));
         ask(id, "example", str(R.string.demo_prompt), true, now() - 35);
+      } else if (i == 1) {
+        message(id, "me", str(R.string.demo_intervals));
+        message(id, "bot", str(R.string.demo_benchmark));
       } else {
         message(id, "me", str(titles[i]));
         message(id, "bot", str(R.string.demo_first));
