@@ -266,6 +266,18 @@ abstract class Ui extends Activity {
     hint(str(R.string.copied));
   }
 
+  ListView list() {
+    ListView list = new ListView(this);
+    list.setDividerHeight(0);
+    list.setDivider(null);
+    list.setSelector(new ColorDrawable(0x10ffffff));
+    list.setCacheColorHint(Color.TRANSPARENT);
+    list.setClipToPadding(false);
+    list.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+    list.setFastScrollEnabled(false);
+    return list;
+  }
+
   LinearLayout scroll(LinearLayout parent) {
     ScrollView s = new ScrollView(this);
     s.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
@@ -345,6 +357,26 @@ abstract class Ui extends Activity {
       sheet = null;
       old.dismiss();
     }
+  }
+
+  LinearLayout viewer(String title) {
+    closeSheet();
+    hideKeyboard();
+    Dialog dialog = new Dialog(this, android.R.style.Theme_Material_NoActionBar);
+    sheet = dialog;
+    LinearLayout root = col();
+    root.setBackgroundColor(WALL);
+    LinearLayout header = add(root, row(), MATCH, 52);
+    pad(header, 14, 0, 6, 0);
+    add(header, limit(text(title, 17, TEXT, true), 1), 0, WRAP, 1);
+    action(header, "x", str(R.string.close), SUB, this::closeSheet);
+    dialog.setContentView(root);
+    dialog.setOnDismissListener(
+        d -> {
+          if (sheet == d) sheet = null;
+        });
+    dialog.show();
+    return root;
   }
 
   LinearLayout sheet(String title) {
@@ -474,62 +506,56 @@ abstract class Ui extends Activity {
 
   static final Pattern STYLE =
       Pattern.compile(
-          "(?m)^#{1,4} ([^\\n"
-              + "]+)|\\*\\*([^*\\n"
-              + "]{1,800})\\*\\*|`([^`\\n"
-              + "]{1,400})`|\\[([^\\]\\n"
-              + "]{1,240})\\]\\((https?://[^\\s()]{1,750})\\)|(^[-*] )|(https?://[^\\s<>\\]\\)]+)");
+          "(?m)^#{1,6} ([^\\n]+)|\\*\\*([^*\\n]{1,800})\\*\\*|`([^`\\n]{1,400})`"
+              + "|\\[([^\\]\\n]{1,240})\\]\\((https?://[^\\s()]{1,750})\\)"
+              + "|^[-*+] \\[([ xX])\\] |(^[-*+] )|(https?://[^\\s<>\\]\\)]+)|^> (.+)$");
 
   CharSequence format(String raw) {
     if (raw.length() > 9000) return raw;
     SpannableStringBuilder s = new SpannableStringBuilder();
-    boolean code = false;
-    for (String block : raw.split("```", -1)) {
-      if (code) {
-        int start = s.length();
-        s.append(block.replaceFirst("^[a-zA-Z0-9_+#.-]{0,20}\\n", ""));
+    Matcher m = STYLE.matcher(raw);
+    int pos = 0;
+    while (m.find()) {
+      s.append(raw, pos, m.start());
+      int start = s.length();
+      if (m.group(1) != null || m.group(2) != null) {
+        s.append(m.group(1) != null ? m.group(1) : m.group(2));
+        span(s, new StyleSpan(Typeface.BOLD), start);
+        if (m.group(1) != null) span(s, new RelativeSizeSpan(1.12f), start);
+      } else if (m.group(3) != null) {
+        s.append(m.group(3));
         span(s, new TypefaceSpan("monospace"), start);
-        span(s, new ForegroundColorSpan(0xffbae7d7), start);
-        span(s, new RelativeSizeSpan(.9f), start);
+        span(s, new ForegroundColorSpan(MINT), start);
+      } else if (m.group(6) != null) {
+        boolean checked = !m.group(6).equals(" ");
+        s.append(checked ? "☑  " : "☐  ");
+        span(s, new ForegroundColorSpan(checked ? MINT : SUB), start);
+      } else if (m.group(7) != null) {
+        s.append("• ");
+      } else if (m.group(9) != null) {
+        s.append(m.group(9));
+        span(s, new QuoteSpan(MINT, dp(2), dp(10)), start);
+        span(s, new ForegroundColorSpan(SUB), start);
       } else {
-        Matcher m = STYLE.matcher(block);
-        int pos = 0;
-        while (m.find()) {
-          s.append(block, pos, m.start());
-          int start = s.length();
-          if (m.group(1) != null || m.group(2) != null) {
-            s.append(m.group(1) != null ? m.group(1) : m.group(2));
-            span(s, new StyleSpan(Typeface.BOLD), start);
-            if (m.group(1) != null) span(s, new RelativeSizeSpan(1.09f), start);
-          } else if (m.group(3) != null) {
-            s.append(m.group(3));
-            span(s, new TypefaceSpan("monospace"), start);
-            span(s, new ForegroundColorSpan(MINT), start);
-          } else if (m.group(6) != null) s.append("• ");
-          else {
-            String url = m.group(5) != null ? m.group(5) : m.group(7);
-            s.append(m.group(4) != null ? m.group(4) : url);
-            span(
-                s,
-                new URLSpan(url) {
-                  @Override
-                  public void onClick(View widget) {
-                    try {
-                      startActivity(
-                          new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(getURL())));
-                    } catch (Exception e) {
-                      hint(str(R.string.cannot_open_link_in_a));
-                    }
-                  }
-                },
-                start);
-          }
-          pos = m.end();
-        }
-        s.append(block, pos, block.length());
+        String url = m.group(5) != null ? m.group(5) : m.group(8);
+        s.append(m.group(4) != null ? m.group(4) : url);
+        span(
+            s,
+            new URLSpan(url) {
+              @Override
+              public void onClick(View widget) {
+                try {
+                  startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(getURL())));
+                } catch (Exception e) {
+                  hint(str(R.string.cannot_open_link_in_a));
+                }
+              }
+            },
+            start);
       }
-      code = !code;
+      pos = m.end();
     }
+    s.append(raw, pos, raw.length());
     return s;
   }
 

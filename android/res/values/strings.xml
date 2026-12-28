@@ -206,9 +206,19 @@
     <string name="image">"Image"</string>
     <string name="loading_image">"Loading image…"</string>
     <string name="save_original">"Save original"</string>
+    <string name="toggle_zoom">"Zoom in or fit image"</string>
     <string name="open_prefix">"Open "</string>
     <string name="downloading">"Downloading…"</string>
     <string name="copy">"Copy"</string>
+    <string name="code_block">"Code"</string>
+    <string name="text_chart">"Bar chart"</string>
+    <string name="copy_code">"Copy code"</string>
+    <string name="show_full_code">"Show full block"</string>
+    <string name="copy_table">"Copy table"</string>
+    <string name="previous_columns">"Previous columns"</string>
+    <string name="next_columns">"Next columns"</string>
+    <string name="expand_table">"Open  ·  %1$d × %2$d"</string>
+    <string name="table_dimensions">"Table  ·  %1$d × %2$d"</string>
     <string name="you">"You"</string>
     <string name="continued">"  ·  continued"</string>
     <string name="file_label">"File · "</string>
@@ -329,6 +339,8 @@
     <string name="demo_folder3">"Personal site"</string>
     <string name="demo_title1">"Design a weekly forecast"</string>
     <string name="demo_title2">"Reduce battery use"</string>
+    <string name="demo_intervals">"How often should I refresh the forecast to save battery?"</string>
+    <string name="demo_benchmark" formatted="false">"## Forecast refresh\n\n| Mode | Interval | Requests/h | Drain/h | Daily drain |\n| :--- | ---: | ---: | ---: | ---: |\n| Fast | 1 min | 60 | 1.2% | 28.8% |\n| Normal | 5 min | 12 | 0.6% | 14.4% |\n| Eco | 15 min | 4 | 0.4% | 9.6% |\n\nI would pick **5 minutes**. In this example it uses half the battery of one-minute updates."</string>
     <string name="demo_title3">"Add a Markdown export"</string>
     <string name="demo_title4">"Build a compact search bar"</string>
     <string name="demo_title5">"Organize the photo archive"</string>
