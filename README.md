@@ -17,11 +17,13 @@ Android 9+ &nbsp; · &nbsp; Native Java &nbsp; · &nbsp; English and Russian &nb
 
 </div>
 
-Codex Droid is an independent, self-hosted Android companion for [OpenAI Codex](https://developers.openai.com/codex/cli/). The first release is about **153 KiB**. It uses Android Views, paged history and small file transfers. Your computer runs Codex, processes images and handles optional dictation.
+Codex Droid is an independent, self-hosted Android companion for [OpenAI Codex](https://developers.openai.com/codex/cli/). The APK is about **169 KiB**. It uses Android Views, paged history and small file transfers. Your computer runs Codex, processes images and handles optional dictation.
 
 **Try it first.** Install the APK and tap **Try offline demo**. Open the weekly forecast chat and pick a layout. All examples are fictional, run in memory and disappear when you leave the demo. No computer, account or network is needed for this preview.
 
-In a build from this branch, open **Reduce battery use** in the demo. Swipe across the table to compare columns or tap **Open** to keep the header in view. Tables and code blocks have their own copy buttons. In a connected chat, open an image and pinch or double-tap to zoom in on chart labels.
+**Reduce battery use** is a sample chat about forecast refresh intervals. It leaves phone settings unchanged. Swipe across the table to compare columns or tap **Open** to keep the header in view. Tables and code blocks have their own copy buttons. In a connected chat, open an image and pinch or double-tap to zoom in on chart labels.
+
+**Updating from 1.0.0?** Install the [latest APK](https://github.com/ArtyomKlimenko/codex_droid/releases/latest/download/Codex-Droid.apk) over the existing release. You can keep your current bridge. **More → Check for updates** checks the [APK on your paired PC](docs/SETUP.md#updating). Use **Releases on GitHub** to check the public downloads.
 
 ## Quick start
 
@@ -30,7 +32,7 @@ For real tasks, use your own computer with Codex CLI, Python 3.11+ and [pipx](ht
 1. **On your computer**, [install Codex CLI](https://developers.openai.com/codex/cli/), sign in with `codex login` and check that `codex` works. Install the bridge from this release.
 
    ```bash
-   pipx install "https://github.com/ArtyomKlimenko/codex_droid/releases/download/v1.0.0/codex_droid-1.0.0-py3-none-any.whl"
+   pipx install "https://github.com/ArtyomKlimenko/codex_droid/releases/download/v1.1.0/codex_droid-1.1.0-py3-none-any.whl"
    ```
 
 2. In your project directory, run `codex-droid`. Choose the computer's private IPv4 address when prompted. Keep the terminal open. To specify the address directly, run `codex-droid --host 192.168.1.5` using **your** PC's address.
