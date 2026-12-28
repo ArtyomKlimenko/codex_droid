@@ -47,6 +47,7 @@ Run `codex-droid pair` in a second terminal for a new code. A successful pairing
 | Switch between tasks | See elapsed time, progress, changed files and short diffs. Respond to questions, steer or stop requests started on the phone. |
 | Share files | Add pictures and documents through Android's file picker or Share menu. Ask Codex to send back a file, then choose its destination. |
 | Dictate | Install the [optional speech model](docs/SETUP.md#dictation) on your PC. Review the transcript before sending. |
+| Report a bug | Review the optional diagnostics from **More → Report a bug**, then describe the problem and attach a screenshot in the public GitHub issue form. |
 
 A running desktop window can retain control of its own turn. Some actions, including approvals for those turns, may need that window. The remote client uses your existing Codex provider, account limits and permissions. It does not include model access.
 

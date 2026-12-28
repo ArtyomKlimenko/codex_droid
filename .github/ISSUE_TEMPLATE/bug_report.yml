@@ -3,7 +3,8 @@ description: Report a reproducible problem in the Android app or desktop bridge
 body:
   - type: markdown
     attributes:
-      value: Do not include real prompts, device identifiers, server addresses, pairing codes, keys or raw logs. Use the offline demo for screenshots where possible.
+      value: |
+        Issues and attachments are public. Keep personal details, real prompts, device identifiers, server addresses, pairing codes, keys and raw logs out of the report. Use the offline demo for screenshots where possible.
   - type: textarea
     id: steps
     attributes:
@@ -11,11 +12,19 @@ body:
       description: Include the steps, the expected result and what appeared instead.
     validations:
       required: true
-  - type: input
-    id: device
+  - type: upload
+    id: screenshots
     attributes:
-      label: Android, device model and app version
-      placeholder: Android 9, 2 GB RAM, Codex Droid 1.0.0
+      label: Screenshots
+      description: Crop or cover private details before attaching an image.
+    validations:
+      accept: ".png,.jpg,.jpeg,.webp"
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: App diagnostics
+      description: Review the details from Codex Droid or enter the Android and app versions here.
+      render: text
   - type: input
     id: bridge
     attributes:

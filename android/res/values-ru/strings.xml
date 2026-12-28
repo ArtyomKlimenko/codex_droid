@@ -24,6 +24,10 @@
     <string name="setup_step_install">"2. Установите сервер Codex Droid по инструкции из репозитория и запустите в папке проекта."</string>
     <string name="setup_step_pair">"3. Введите адрес ПК, сверьте отпечаток и введите одноразовый код. Для нового кода выполните codex-droid pair во втором терминале."</string>
     <string name="setup_guide_on_github">"Инструкция на GitHub"</string>
+    <string name="report_a_bug">"Сообщить об ошибке"</string>
+    <string name="bug_report_privacy">"Отчёт будет публичным и появится от вашего аккаунта GitHub. Уберите личные данные из описания ошибки и скриншота перед отправкой."</string>
+    <string name="bug_report_include_details">"Приложить технические данные"</string>
+    <string name="bug_report_continue">"Перейти на GitHub"</string>
     <string name="open_repository">"Откройте страницу Codex Droid на GitHub"</string>
     <string name="verify_the_fingerprint">"Проверьте отпечаток"</string>
     <string name="verify_instructions">"Сравните все пять групп с терминалом на ПК. Вводите код только при полном совпадении. Код действует 5 минут."</string>

@@ -23,6 +23,10 @@ Run `codex-droid unpair` on the PC to reject future authenticated requests and i
 
 To retire an identity, first stop the bridge and run `codex-droid reset`. This preserves task data and files. Only pair again after checking the new fingerprint on the trusted PC.
 
+## Report a bug
+
+The app's **Report a bug** button previews the app version, Android API level, screen, connection status and any chat turn status from a fixed set of values. You can turn these details off before opening the public form. GitHub displays the account that posts the issue. Crop or cover private details before attaching a screenshot or use the offline demo.
+
 ## Report privately
 
 Do not publish private chat content, credentials, pairing codes, unredacted logs or live host addresses in issues. For a sensitive report use [GitHub private vulnerability reporting](https://github.com/ArtyomKlimenko/codex_droid/security/advisories/new) if available. If unavailable, open an issue asking for a private contact channel without including sensitive details.
