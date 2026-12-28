@@ -1,0 +1,75 @@
+# Running your own bridge
+
+**You need your own computer, working Codex CLI and access to a model for live chats.** Installing the Android app alone lets you explore the offline demo. The project does not provide a hosted backend, shared account, free model credits or remote access to the developer.
+
+[Quick start](../README.md#quick-start) · [Инструкция на русском](../README.ru.md) · [Data and permissions](../SECURITY.md)
+
+## Choose a connection
+
+| Connection | On the computer | On Android |
+| --- | --- | --- |
+| Home Wi-Fi | `codex-droid --host 192.168.1.5` with your LAN address | Enter the computer address shown in the terminal |
+| Private network away from home | Connect both devices to your private network. Use `--host` with the computer's private IPv4 | Enter the same private address and port |
+| USB or emulator | `codex-droid --host 127.0.0.1` and, from another terminal, `adb reverse tcp:18765 tcp:18765` | Enter `127.0.0.1` |
+
+The default port is 18765. A custom port from 1024 through 65535 is supported with `--port`. The terminal prints the full address. Only IPv4 loopback, LAN ranges and the shared address range used by some private overlays are accepted. Use only a network you trust. If your firewall prompts, allow access from your own device on that network. **Do not forward ports from the internet.**
+
+USB requires [Android Platform Tools](https://developer.android.com/tools/adb) and an authorized computer. Remove the mapping with `adb reverse --remove tcp:18765` and disable USB debugging when finished.
+
+## First run
+
+Run `codex-droid` under the same OS user as Codex CLI. Start in the directory where you normally work or pass `--workspace /path/to/project`. The bridge reads the profile selected by `CODEX_HOME`, with the usual default of `~/.codex`. The workspace flag changes the default folder for new chats, **not the account-wide scope of this bridge**.
+
+If you prefer an isolated setup, use a separate OS user and a separate Codex login. Each user should run their own bridge. Do not share the pairing code.
+
+Pair at an interactive terminal. Compare every group of the fingerprint, then enter the code. Keep the computer awake and the process running. The server remembers its address, port and pairing. It does not start automatically at login. Stop it with Ctrl+C after outstanding tasks finish.
+
+| Command | Purpose |
+| --- | --- |
+| `codex-droid` | Start the bridge. On first run, select your IP address. |
+| `codex-droid pair` | Print a new one-use code and the PC fingerprint in another terminal. No code is printed to redirected output. |
+| `codex-droid unpair` | Revoke current access and cancel pending codes. |
+| `codex-droid reset` | While stopped, remove the listener settings and identity, keeping chat data. Use this after a PC IP change. |
+| `codex-droid voice` | Install the optional speech model after adding the voice dependencies. |
+
+## Using the app
+
+- The folder picker mirrors the desktop project list when available. With a CLI-only profile, the first folder appears after a thread has been saved. Start a new chat in the default working directory if the list is empty.
+- Long-press a chat to mark it as a favorite on this phone. History opens at the latest message. Load older pages from the top.
+- The model picker uses the catalog reported by your local CLI. Reasoning levels and usage information depend on the provider. Plan mode can ask for more input. Use Standard mode to carry out the plan.
+- Start up to six phone tasks in different chats. The PC continues processing while the phone disconnects. Use **Tasks** to reconnect. User-input questions time out after an hour. Review approvals before responding. If desktop Codex controls an active chat, you may need to answer, steer or stop from that window.
+- Attach up to 20 files, 25 MiB per file and 80 MiB total. Select **Share** in another app to send material into a draft. Ask for a finished file explicitly. The bridge archives files offered in the per-turn output directory up to 50 MB each. It does not expose a general file browser.
+- **More** includes notification behavior, popup questions, text size, rotation, transfers and usage. Android or manufacturer battery restrictions can delay notifications. Open the app to resync after a force stop.
+
+## Dictation
+
+Optional, on the **computer** only. The first command adds the decoder to your pipx environment. The second downloads the multilingual Whisper small model from Hugging Face. Allow about half a gigabyte for model files in addition to the Python dependencies.
+
+```bash
+pipx inject codex-droid faster-whisper
+codex-droid voice
+```
+
+For a source installation, install `python -m pip install '.[voice]'` in your virtual environment instead of the pipx injection. Restart the bridge after setup. Tap the microphone twice to start and finish a recording, then edit the transcript before sending. Recording recognition runs in an offline CPU worker. A submitted transcript follows the normal Codex request path.
+
+- `CODEX_DROID_VOICE_MODEL` overrides the model directory. Use a pre-downloaded faster-whisper model with local tokenizer files.
+- `CODEX_DROID_VOICE_LANGUAGE` can be `en`, `ru` or another supported language. Leave unset for detection.
+- The bridge has no dependency on voice packages for regular text chat.
+
+## Updating
+
+Download the new APK from [Releases](https://github.com/ArtyomKlimenko/codex_droid/releases) and install it over the previous version. To offer it from your PC, copy the verified file to `~/.local/state/codex-droid/update.apk` and use **More → Check for updates**. This checks your PC. The GitHub button opens the public release page only when tapped. The Android installer requires confirmation. Builds signed with another key cannot update an existing installation.
+
+To update the bridge, stop it after active tasks finish and install the new wheel URL with `pipx install --force "URL"`. Use the actual versioned wheel link from Releases. Keep your state directory private.
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| Command missing | Run `pipx ensurepath`, reopen the terminal and run `codex-droid --version`. Python 3.11 or newer is required. |
+| No connection | Keep the bridge running. Check the IP, port, firewall and Wi-Fi client isolation. A phone on a guest network may not see other devices. |
+| Fingerprint changed | Stop. Confirm the PC address and whether its identity changed. Revoke the old session and pair again from a trusted terminal. |
+| No code | Run `codex-droid pair` directly in an interactive terminal. Codes expire in five minutes and after six wrong attempts. |
+| Chat list empty | Verify `codex login status`, the selected OS user, `CODEX_HOME` and the CLI version. Closed or archived threads may not be listed. |
+| Large files stall | Keep **Small chunks** enabled on mobile networks. **Whole files** can be faster on reliable connections. |
+| Phone lost | Run `codex-droid unpair` immediately. See [security notes](../SECURITY.md) for what revocation can and cannot clear. |

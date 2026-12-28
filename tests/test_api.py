@@ -1,0 +1,303 @@
+import asyncio
+import base64
+import json
+import os
+import secrets
+import tempfile
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import quote
+from zipfile import ZipFile
+
+from aiohttp.test_utils import TestClient, TestServer
+
+from codex_droid.pairing import ATTEMPTS, LIFETIME, Pairing
+from tests.fixture import make
+
+
+class Enrollment(unittest.TestCase):
+    def setUp(self):
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        self.pair = Pairing(Path(state.name))
+        self.secret = secrets.token_hex(32)
+
+    def test_device_changes_only_after_success(self):
+        code = self.pair.issue()
+        self.assertRegex(code, r"^[0-9]{10}$")
+        self.assertFalse(self.pair.valid(self.secret))
+        self.assertFalse(self.pair.enroll(code, "short"))
+        self.assertTrue(self.pair.enroll(code, self.secret))
+        self.assertFalse(self.pair.enroll(code, secrets.token_hex(32)))
+        self.assertTrue(self.pair.valid(self.secret))
+        code = self.pair.issue()
+        self.assertTrue(self.pair.valid(self.secret))
+        second = secrets.token_hex(32)
+        self.assertTrue(self.pair.enroll(code, second))
+        self.assertFalse(self.pair.valid(self.secret))
+        self.assertFalse(self.pair.revoke(self.secret))
+        self.assertTrue(self.pair.valid(second))
+        self.assertNotIn(second.encode(), self.pair.path.read_bytes())
+        self.assertTrue(self.pair.revoke())
+        self.assertFalse(self.pair.valid(second))
+
+    def test_short_lived(self):
+        code = self.pair.issue()
+        with patch("codex_droid.pairing.time.time", return_value=time.time() + LIFETIME + 1):
+            self.assertFalse(self.pair.enroll(code, self.secret))
+
+    def test_code_exhausted(self):
+        code = self.pair.issue()
+        for i in range(ATTEMPTS):
+            self.assertFalse(self.pair.enroll(str((int(code) + 1) % 10**10).zfill(10), self.secret))
+        self.assertFalse(self.pair.enroll(code, self.secret))
+
+    def test_only_one_device_wins(self):
+        code = self.pair.issue()
+        with ThreadPoolExecutor(4) as pool:
+            outcomes = list(pool.map(lambda x: self.pair.enroll(code, secrets.token_hex(32)), range(4)))
+        self.assertEqual(sum(outcomes), 1)
+
+
+class DroidApi(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        env = patch.dict(os.environ, clear=False)
+        env.start()
+        self.addCleanup(env.stop)
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        self.root = Path(state.name)
+        self.s = make(self.root, delay=0.015)
+        self.app = TestClient(TestServer(self.s.app()))
+        await self.app.start_server()
+        self.addAsyncCleanup(self.app.close)
+        self.secret = secrets.token_hex(32)
+        self.headers = {"Authorization": "Bearer " + self.secret}
+        self.code = self.s.pairing.issue()
+        await self.post("pair", dict(code=self.code, secret=self.secret), anon=True)
+        self.fake = self.s.lib.adapter
+
+    async def post(self, name, data=None, status=200, anon=False):
+        headers = {} if anon else self.headers
+        async with self.app.post("/v1/" + name, json=data or {}, headers=headers) as res:
+            j = await res.json()
+            self.assertEqual(res.status, status, (name, j.get("error", "")))
+            return j
+
+    async def task(self, text, chat="mobile0", **params):
+        payload = dict(id=secrets.token_hex(16), text=text, chat=chat)
+        payload.update(params)
+        return await self.post("start", payload)
+
+    async def wait(self, job, state, old=""):
+        async with asyncio.timeout(3):
+            while True:
+                data = await self.post("job", dict(id=job["id"]))
+                if data["state"] == state and (not old or data["question"]["id"] != old):
+                    return data
+                await asyncio.sleep(0.01)
+
+    async def test_authorization(self):
+        await self.post("home", status=401, anon=True)
+        await self.post("start", status=401, anon=True)
+        await self.post("pair", dict(code=self.code, secret=secrets.token_hex(32)), 403, True)
+        await self.post("unpair")
+        for op in (
+            "home",
+            "sync",
+            "job",
+            "thread",
+            "upload",
+            "download",
+            "preview",
+            "version",
+            "apk",
+            "voice",
+            "steer",
+            "live",
+        ):
+            await self.post(op, status=401)
+
+    async def test_updates_follow_the_published_build_without_restart(self):
+        self.s.apk = self.root / "latest.apk"
+
+        def publish(code, channel="release"):
+            with ZipFile(self.s.apk, "w") as archive:
+                archive.writestr(
+                    "res/raw/droid_release.json",
+                    json.dumps(dict(channel=channel, version=f"1.{code}", code=code)),
+                )
+
+        publish(5)
+        first = await self.post("version")
+        self.assertEqual((await self.post("home", dict(checkUpdate=True)))["update"], first)
+        self.assertEqual(first["size"], self.s.apk.stat().st_size)
+        async with self.app.post("/v1/apk", headers=self.headers, json={"sha256": first["sha256"]}) as r:
+            self.assertEqual(await r.read(), self.s.apk.read_bytes())
+        publish(6)
+        await self.post("apk", dict(sha256=first["sha256"]), 409)
+        self.assertEqual((await self.post("version"))["code"], 6)
+        publish(7, "test")
+        await self.post("version", status=503)
+        self.assertNotIn("update", await self.post("home", dict(checkUpdate=True)))
+
+    async def test_photo_stays_with_new_chat_after_cleanup_and_preview_is_scoped(self):
+        raw = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        async with self.app.post(
+            "/v1/upload", headers={**self.headers, "X-File-Name": "photo.png"}, data=raw
+        ) as r:
+            uid = (await r.json())["id"]
+        done = await self.wait(await self.task("Посмотри", chat="", uploads=[uid]), "done")
+        tid = done["chat"]
+        self.assertFalse((self.s.jobs.inbox / uid).exists())
+        path = Path(self.fake.history[tid][0][1][0])
+        self.assertEqual(path.read_bytes(), raw)
+        self.assertTrue(path.is_relative_to(self.root / "images"))
+        message = (await self.post("thread", dict(chat=tid)))["messages"][0]
+        self.assertEqual(message["text"], "Посмотри")
+        img = message["images"][0]
+        self.assertEqual(img["name"], "photo.png")
+        self.assertNotIn(str(self.root), json.dumps(message))
+        self.assertEqual(self.s.lib.image_refs("mobile0", [str(path), "/tmp/some-image"]), [])
+        params = dict(chat=tid, file=img["id"], photo=True)
+        async with self.app.post("/v1/download", headers=self.headers, json=params) as r:
+            self.assertEqual(await r.read(), raw)
+        await self.post("download", {**params, "photo": False}, 400)
+        await self.post("preview", {**params, "chat": "mobile0"}, 400)
+        await self.post("preview", {**params, "file": "../inbox"}, 400)
+        with patch("codex_droid.server.preview", return_value={"jpeg": "preview"}) as render:
+            self.assertEqual((await self.post("preview", params))["jpeg"], "preview")
+            self.assertFalse(render.call_args.args[1])
+
+    async def test_browse_and_resume(self):
+        await self.post("thread", dict(chat="unknown"), 404)
+        h = await self.post("home")
+        self.assertEqual(len(h["folders"]), 6)
+        self.assertEqual(len(h["chats"]), 206)
+        first = await self.post("thread", dict(chat="mobile0"))
+        self.assertEqual([x["role"] for x in first["messages"]], ["me", "bot", "me", "bot"])
+        earlier = await self.post("thread", dict(chat="mobile0", cursor=first["older"]))
+        self.assertTrue(earlier["messages"][-1]["continuation"])
+        self.assertTrue(all(len(item["text"]) <= 4800 for item in earlier["messages"]))
+        self.assertFalse(earlier["older"])
+        await self.post("thread", dict(chat="mobile1", cursor=first["older"]), 409)
+        self.assertTrue((await self.post("limits"))["text"])
+        self.assertGreater((await self.post("version"))["code"], 0)
+
+    async def test_validation(self):
+        for bad in (
+            dict(id="x"),
+            dict(id=[]),
+            dict(text=[]),
+            dict(id=secrets.token_hex(), uploads=[1]),
+            dict(id=secrets.token_hex(), uploads=["../file"]),
+            dict(id=secrets.token_hex(), text=""),
+            dict(id=secrets.token_hex(), text="x", folder="noFolder"),
+        ):
+            await self.post("start", bad, 400)
+        for bad in (dict(model="bogus"), dict(model="gpt-6.2-sol", effort="xhigh")):
+            await self.post(
+                "start", dict(id=secrets.token_hex(), chat="mobile1", text="question", **bad), 409
+            )
+        self.assertFalse(self.s.jobs.live)
+        self.assertEqual(self.fake.count, 0)
+
+    async def test_new_chat_with_effort(self):
+        h = await self.post("home")
+        first = h["folders"][0]
+        self.assertTrue(first["create"])
+        settings = await self.post("settings", dict(folder=first["id"]))
+        model = settings["models"][0]["model"]
+        j = await self.task("Изучить проект", chat="", folder=first["id"], model=model, effort="xhigh")
+        done = await self.wait(j, "done")
+        refreshed = await self.post("home")
+        target = next(c for c in refreshed["chats"] if c["id"] == done["chat"])
+        self.assertEqual(target["folder"], first["id"])
+        self.assertEqual((target["model"], target["effort"]), (model, "xhigh"))
+        self.assertTrue(done["changes"][0]["diff"])
+        self.assertTrue(done["files"])
+
+    async def test_question_and_approval(self):
+        j = await self.task("question approval")
+        ask = (await self.wait(j, "question"))["question"]
+        self.assertEqual(len(ask["choices"]), 3)
+        self.assertTrue(ask["custom"])
+        await self.post("answer", dict(id=j["id"], question=ask["id"], text="Выбери текст"))
+        permission = (await self.wait(j, "question", old=ask["id"]))["question"]
+        self.assertTrue(permission["approval"])
+        self.assertFalse(permission["custom"])
+        await self.post("answer", dict(id=j["id"], question=ask["id"], choice=0), 409)
+        for args in [dict(text="Разрешить один раз"), dict(choice=True), dict(choice=-1), dict(choice=2)]:
+            await self.post("answer", dict(id=j["id"], question=permission["id"], **args), 400)
+        await self.post("answer", dict(id=j["id"], question=permission["id"], choice=1))
+        done = await self.wait(j, "done")
+        self.assertIn("Выбери текст · Отклонить", done["result"])
+        self.assertIsNone(done["question"])
+
+    async def test_parallel_stop_steer_retry(self):
+        j = await self.task("slow")
+        self.assertEqual(j["id"], (await self.task("slow", id=j["id"]))["id"])
+        await self.post("start", dict(id=secrets.token_hex(), text="new", chat="mobile0"), 409)
+        second = await self.task("parallel", "mobile1")
+        await self.post("steer", dict(id=j["id"], text="update"))
+        self.assertEqual(self.fake.steers, ["update"])
+        self.assertEqual(self.fake.count, 2)
+        await self.wait(second, "done")
+        sync = await self.post("sync")
+        self.assertEqual(len(sync["jobs"]), 2)
+        self.assertNotIn("prompt", sync["jobs"][0])
+        pending = asyncio.create_task(self.post("sync", dict(wait=True, since=sync["version"])))
+        await asyncio.sleep(0.005)
+        await self.post("stop", dict(id=j["id"]))
+        changed = await asyncio.wait_for(pending, 2)
+        self.assertNotEqual(changed["version"], sync["version"])
+        await self.wait(j, "stopped")
+        self.assertNotIn(j["id"], self.s.jobs.live)
+        await self.post("steer", dict(id=j["id"], text="late"), 409)
+
+    async def test_file_round_trip_and_isolation(self):
+        content = "тест".encode()
+        async with self.app.post(
+            "/v1/upload", headers={**self.headers, "X-File-Name": quote("заметки.txt")}, data=content
+        ) as res:
+            self.assertEqual(res.status, 200)
+            upload = (await res.json())["id"]
+        self.assertEqual((self.s.jobs.inbox / upload).read_bytes(), content)
+        j = await self.task("Проверь", uploads=[upload])
+        done = await self.wait(j, "done")
+        self.assertFalse((self.s.jobs.inbox / upload).exists())
+        documents = (await self.post("files", dict(chat="mobile0")))["files"]
+        self.assertEqual(documents[0]["name"], "Ответ.txt")
+        args = dict(chat="mobile0", file=done["files"][0])
+        async with self.app.post("/v1/download", headers=self.headers, json=args) as res:
+            self.assertEqual(res.status, 200)
+            self.assertTrue((await res.read()).startswith("Проверка".encode()))
+        await self.post("download", {**args, "chat": "mobile1"}, 400)
+        await self.post("download", dict(chat="mobile0", file="../test"), 400)
+
+    async def test_discard_and_voice(self):
+        async with self.app.post("/v1/upload", headers=self.headers, data=b"abc") as res:
+            uid = (await res.json())["id"]
+        await self.post("discard", dict(id=uid))
+        self.assertFalse((self.s.jobs.inbox / uid).exists())
+        with patch("codex_droid.server.transcribe", return_value="Тест речи"):
+            async with self.app.post("/v1/voice", headers=self.headers, data=b"m4a") as res:
+                self.assertEqual((await res.json())["text"], "Тест речи")
+        self.assertEqual(list(self.s.jobs.inbox.iterdir()), [])
+
+    async def test_reply_while_updating(self):
+        j = await self.task("question")
+        await self.wait(j, "question")
+        await self.post("stop", dict(id=j["id"]))
+        done = await self.wait(j, "stopped")
+        self.assertIsNone(done["question"])
+        self.assertNotIn(j["id"], self.s.jobs.answers)
+
+
+if __name__ == "__main__":
+    unittest.main()

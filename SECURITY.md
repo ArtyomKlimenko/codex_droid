@@ -1,0 +1,28 @@
+# Security and privacy
+
+Codex Droid is a **single-owner remote control** for a local Codex installation. It has no shared service and no maintainer access to paired desktops. Use it only with your own trusted devices and account.
+
+## Boundaries
+
+- The phone connects to the private IPv4 address you enter. The computer generates its own self-signed TLS identity on first launch. The initial certificate probe rejects the handshake before sending HTTP data. Compare all five groups of the SHA-256 fingerprint shown on the phone and PC before entering any code. The comparison string shows the first 80 bits. After confirmation, Android uses a trust store containing the selected certificate and keeps hostname verification enabled.
+- A ten-digit pairing code is single-use, valid for five minutes and limited to six wrong attempts. It is printed in an interactive terminal. The phone generates a random 32-byte device credential. The PC stores hashes of the code and device credential. Pairing another device replaces the previous credential.
+- One session can browse the owner's Codex chats and submit work with the owner's Codex permissions. Project filtering is an organizational feature. The app does not reduce a permissive local Codex policy. Review local workspace, sandbox, tool and approval settings before pairing.
+- Never expose the local Codex app-server or this bridge to the public internet. Use private networking and a host firewall. Keep the computer, CLI and Android OS updated. A private IP address alone cannot establish trust.
+- The app includes no analytics service. The pairing and chat flow contacts the selected bridge. Tapping the GitHub guide or release link opens the browser. The optional voice installer contacts Hugging Face to fetch model files. Local Codex may use configured providers, tools and integrations.
+- Treat files, messages and model output as untrusted input. Never approve an action you do not understand. The app cannot guarantee that model output or logs contain no secrets.
+
+## Local data
+
+Android stores the device credential and recent cached content encrypted with a key in Android Keystore. Preferences and manually downloaded files are separate. Device backup is disabled for this app. Use a screen lock and control notification previews. Temporary recordings and pending downloads may exist in the app's private storage.
+
+The computer stores its identity, pairing database, task history, uploads, chat files, images and preferences under `~/.local/state/codex-droid` or `CODEX_DROID_HOME`. This must be a dedicated private directory owned by the account, mode `0700`. Do not sync it to a public location or place it inside a source checkout. Normal Codex data remains in its own profile. The bridge's desktop data is not separately encrypted at rest. Use disk encryption where appropriate.
+
+## Disconnect or rotate
+
+Run `codex-droid unpair` on the PC to reject future authenticated requests and invalidate outstanding codes. Already-running turns may continue. An offline phone may still display previously cached content until the next authorization check. Files the user saved outside the app are not remotely erased. On a device you control, use **More → Disconnect phone** or clear app storage.
+
+To retire an identity, first stop the bridge and run `codex-droid reset`. This preserves task data and files. Only pair again after checking the new fingerprint on the trusted PC.
+
+## Report privately
+
+Do not publish private chat content, credentials, pairing codes, unredacted logs or live host addresses in issues. For a sensitive report use [GitHub private vulnerability reporting](https://github.com/ArtyomKlimenko/codex_droid/security/advisories/new) if available. If unavailable, open an issue asking for a private contact channel without including sensitive details.

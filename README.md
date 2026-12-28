@@ -1,0 +1,72 @@
+<div align="center">
+
+# Codex Droid
+
+**Requires your own computer running Codex CLI and your own Codex account.**
+
+The APK includes an offline demo. Live chats connect to the PC you pair.
+
+[Download the APK](https://github.com/ArtyomKlimenko/codex_droid/releases/latest/download/Codex-Droid.apk) · [Quick start](#quick-start) · [По-русски](README.ru.md) · [Contribute](CONTRIBUTING.md)
+
+Android 9+ &nbsp; · &nbsp; Native Java &nbsp; · &nbsp; English and Russian &nbsp; · &nbsp; MIT
+
+<img src="docs/media/recent.png" width="23%" alt="Chats and favorites">
+<img src="docs/media/chat.png" width="23%" alt="Chat on a narrow phone">
+<img src="docs/media/question.png" width="23%" alt="A question with suggested replies">
+<img src="docs/media/effort.png" width="23%" alt="Reasoning effort picker">
+
+</div>
+
+Codex Droid is an independent, self-hosted Android companion for [OpenAI Codex](https://developers.openai.com/codex/cli/). The first release is about **153 KiB**. It uses Android Views, paged history and small file transfers. Your computer runs Codex, processes images and handles optional dictation.
+
+**Try it first.** Install the APK and tap **Try offline demo**. Open the weekly forecast chat and pick a layout. All examples are fictional, run in memory and disappear when you leave the demo. No computer, account or network is needed for this preview.
+
+## Quick start
+
+For real tasks, use your own computer with Codex CLI, Python 3.11+ and [pipx](https://pipx.pypa.io/stable/installation/). The bridge is tested on Linux. It uses POSIX APIs. Native Windows is not supported. Use a trusted Wi-Fi network or a private network that connects your devices.
+
+1. **On your computer**, [install Codex CLI](https://developers.openai.com/codex/cli/), sign in with `codex login` and check that `codex` works. Install the bridge from this release.
+
+   ```bash
+   pipx install "https://github.com/ArtyomKlimenko/codex_droid/releases/download/v1.0.0/codex_droid-1.0.0-py3-none-any.whl"
+   ```
+
+2. In your project directory, run `codex-droid`. Choose the computer's private IPv4 address when prompted. Keep the terminal open. To specify the address directly, run `codex-droid --host 192.168.1.5` using **your** PC's address.
+3. **On the phone**, install [Codex-Droid.apk](https://github.com/ArtyomKlimenko/codex_droid/releases/latest/download/Codex-Droid.apk) from [Releases](https://github.com/ArtyomKlimenko/codex_droid/releases). Enter the address printed by the bridge and tap **Check address**.
+4. **Compare all five fingerprint groups** on the phone and computer. Stop if any differ. If they match, enter the ten-digit code from the terminal within five minutes.
+5. Open **Folders** to resume a chat, or tap **New**. Keep the computer awake and the bridge running.
+
+Run `codex-droid pair` in a second terminal for a new code. A successful pairing replaces the previous device. Run `codex-droid unpair` on the PC to revoke access.
+
+## What you can do
+
+| On your phone | What happens |
+| --- | --- |
+| Browse projects | Search chats, long-press a favorite, load earlier messages and reopen cached history. The bridge uses desktop projects when available and groups CLI threads by directory otherwise. |
+| Choose how Codex works | Select a model, reasoning effort and Plan mode where available. Inspect usage windows in **More**. |
+| Switch between tasks | See elapsed time, progress, changed files and short diffs. Respond to questions, steer or stop requests started on the phone. |
+| Share files | Add pictures and documents through Android's file picker or Share menu. Ask Codex to send back a file, then choose its destination. |
+| Dictate | Install the [optional speech model](docs/SETUP.md#dictation) on your PC. Review the transcript before sending. |
+
+A running desktop window can retain control of its own turn. Some actions, including approvals for those turns, may need that window. The remote client uses your existing Codex provider, account limits and permissions. It does not include model access.
+
+## Where your data goes
+
+```text
+Android  ── HTTPS ──▶  Your computer  ── local socket or stdio ──▶  Codex CLI
+                                                                        │
+                                                                 Your provider
+```
+
+The APK ships without a server address, server certificate, account, analytics SDK or bot credentials. A fresh installation cannot connect to the maintainer's computer. The bridge uses the [Codex app-server protocol](https://developers.openai.com/codex/app-server/). Prompts and relevant context may go to the provider configured in Codex.
+
+**Treat a paired phone like access to your desktop Codex account.** The workspace option picks a starting directory. It does not restrict which chats the account can see or what Codex may do. Keep the listener private, lock the phone and use the minimum Codex permissions you need. See [security and storage](SECURITY.md).
+
+## More
+
+- [Network options, speech, updates and troubleshooting](docs/SETUP.md)
+- [Build the APK, test the bridge and open a pull request](CONTRIBUTING.md)
+- [Release files and checksums](https://github.com/ArtyomKlimenko/codex_droid/releases/latest)
+- [MIT license](LICENSE)
+
+Codex Droid is a community project. It is not affiliated with or endorsed by OpenAI.

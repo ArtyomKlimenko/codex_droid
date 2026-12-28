@@ -1,0 +1,49 @@
+# Contributing to Codex Droid
+
+Small changes that improve older devices are especially useful. Open an issue for a bug or a focused pull request with a short explanation, the Android version, how you tested and, where useful, a screenshot of the **offline demo**. Never share real conversations or pairing screens with active codes.
+
+## Desktop bridge
+
+Use a Linux workstation with Python 3.11 or newer. From a fresh checkout run the following.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e . build
+python -m unittest discover -v
+python -m build --wheel
+```
+
+Tests use temporary directories and synthetic data. To exercise an installed [Codex CLI](https://developers.openai.com/codex/cli/) with an isolated profile and a local fixture for model responses, run `CODEX_DROID_TEST_CLI=1 python -m unittest tests.test_cli -v`. This checks actual thread creation, resume and history without using your account.
+
+- `codex_droid/__main__.py` starts the private listener. `identity.py` and `pairing.py` handle the desktop certificate and one-device enrollment.
+- `server.py` and `wire.py` implement the authenticated HTTPS interface and bounded transfers.
+- `codex_adapter.py` talks to the local [app-server](https://developers.openai.com/codex/app-server/). `library.py` and `projects.py` turn desktop state into mobile pages. `jobs.py` tracks independent turns, questions and file handoff.
+- `voice.py` runs the optional offline recognizer. `preview.py` produces small images in a separate worker.
+
+## Android app
+
+Build on Linux with Bash 4+, Python 3, JDK 17 or 21, zip and the Android SDK. Set `ANDROID_HOME` to your SDK. The script uses platform 34 and Build Tools 35.0.0 by default. To use other installed paths, set `DROID_ANDROID_JAR` and `DROID_BUILD_TOOLS`. There is no Gradle download or embedded server configuration.
+
+```bash
+"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;35.0.0"
+./build.sh debug
+adb install -r out/Codex-Droid-debug.apk
+python scripts/check_release.py out/Codex-Droid-debug.apk dist/*.whl --channel debug
+```
+
+Use a dedicated emulator for testing. A development key cannot install over a public release. The package is `io.github.codexdroid`. Android UI code lives under `android/src/io/github/codexdroid`. Keep the two string catalogs in sync. The Android client uses system APIs and targets phones as old as API 28. Check narrow screens with the keyboard open. Keep long histories paged, avoid full-size bitmaps in lists and do network and disk work off the UI thread.
+
+### Manual checks
+
+1. With networking disabled, try the offline demo, select a reply, switch folders, change effort and exit. It should return to setup without creating a device pairing.
+2. With a disposable profile and a trusted PC, pair once, restart Android and reopen the same chat. Revoke access and verify that the next server response returns the app to setup.
+3. Exercise a long reply, attachment round-trip, background question, cancellation and reconnection. Check both English and Russian at 360 dp width.
+
+## Release notes for maintainers
+
+Increase `VERSION_CODE` and `__version__` in `codex_droid/__init__.py` together. Update the versioned wheel links in both readmes. Build a clean wheel and run `./build.sh release`. Check the version and signature using `apksigner verify --verbose --print-certs`. Run `python scripts/check_release.py out/Codex-Droid.apk dist/*.whl` and manually inspect the diff and archives before publishing. Release assets include the APK, the Python wheel and `SHA256SUMS`. GitHub CI only builds a debug APK.
+
+Signing files are created outside the repository in `~/.local/share/codex-droid-signing`, configurable via `DROID_SIGNING_DIR`. Keep a secure backup of the release key and password. A new key cannot update older installations. Never commit signing material, local bridge state or personal test data. Distribute forks under a distinct application ID and your own signing key.
+
+Use [MIT](LICENSE) for contributions. No command in this guide uploads a build or publishes to a package registry.

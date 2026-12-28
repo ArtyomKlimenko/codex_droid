@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codex-droid"
+dynamic = ["version"]
+description = "Self-hosted desktop bridge for the lightweight Codex Droid Android client"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = [
+  "aiohttp>=3.13.4,<4",
+  "cryptography>=46",
+  "Pillow>=12.2",
+]
+
+[project.optional-dependencies]
+voice = ["faster-whisper>=1.2,<2"]
+
+[project.scripts]
+codex-droid = "codex_droid.__main__:main"
+
+[project.urls]
+Source = "https://github.com/ArtyomKlimenko/codex_droid"
+Issues = "https://github.com/ArtyomKlimenko/codex_droid/issues"
+
+[tool.setuptools]
+packages = ["codex_droid"]
+
+[tool.setuptools.dynamic]
+version = {attr = "codex_droid.__version__"}
+
+[tool.ruff]
+line-length = 108
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]

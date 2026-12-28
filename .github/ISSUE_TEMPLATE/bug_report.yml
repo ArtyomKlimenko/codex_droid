@@ -1,0 +1,32 @@
+name: Bug report
+description: Report a reproducible problem in the Android app or desktop bridge
+body:
+  - type: markdown
+    attributes:
+      value: Do not include real prompts, device identifiers, server addresses, pairing codes, keys or raw logs. Use the offline demo for screenshots where possible.
+  - type: textarea
+    id: steps
+    attributes:
+      label: What happened?
+      description: Include the steps, the expected result and what appeared instead.
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Android, device model and app version
+      placeholder: Android 9, 2 GB RAM, Codex Droid 1.0.0
+  - type: input
+    id: bridge
+    attributes:
+      label: Desktop OS, Python and Codex CLI versions
+  - type: dropdown
+    id: connection
+    attributes:
+      label: Connection
+      options:
+        - Offline demo
+        - Wi-Fi
+        - Private overlay network
+        - USB
+        - Other
