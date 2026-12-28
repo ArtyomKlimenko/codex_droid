@@ -206,7 +206,8 @@ final class ReplyTable extends HorizontalScrollView {
   protected void onScrollChanged(int x, int y, int oldX, int oldY) {
     super.onScrollChanged(x, y, oldX, oldY);
     if (!resizing && pages > 1 && x % pageWidth == 0) {
-      column = 1;
+      // When the reader fits an extra column, keep the right edge of the last page.
+      column = x / pageWidth == pages - 1 ? widths.length - 1 : 1;
       while (column + 1 < widths.length && pageForColumn[column] < x / pageWidth) column++;
     }
     updateNavigation();
