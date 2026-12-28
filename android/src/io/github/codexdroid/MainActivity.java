@@ -572,6 +572,7 @@ public final class MainActivity extends LibraryActivity {
     if (j != null)
       option(l, "activity", colorOf(j), str(R.string.progress), value(j, "phase"), () -> detail(j));
     option(l, "activity", PURPLE, str(R.string.codex_limits), "", this::limits);
+    option(l, "alert", BLUE, str(R.string.report_a_bug), "", this::reportBug);
     if (!tid.isEmpty()) {
       favoriteOption(l, tid);
       option(
@@ -585,6 +586,81 @@ public final class MainActivity extends LibraryActivity {
               open(null, null, fid);
             else chooseProject();
           });
+    }
+  }
+
+  @Override
+  void reportBug() {
+    String diagnostics = bugReportDiagnostics();
+    LinearLayout panel = sheet(str(R.string.report_a_bug));
+    description(panel, str(R.string.bug_report_privacy));
+    CheckBox include = add(panel, new CheckBox(this), MATCH, WRAP);
+    include.setMinHeight(dp(48));
+    include.setTextColor(TEXT);
+    include.setText(R.string.bug_report_include_details);
+    include.setChecked(true);
+    TextView preview = description(panel, diagnostics);
+    preview.setTypeface(Typeface.MONOSPACE);
+    preview.setTextIsSelectable(true);
+    preview.setBackground(bg(WALL, 13));
+    pad(preview, 12, 9, 12, 9);
+    include.setOnCheckedChangeListener(
+        (v, checked) -> preview.setVisibility(checked ? View.VISIBLE : View.GONE));
+    space(panel, 12);
+    primary(
+        panel,
+        str(R.string.bug_report_continue),
+        () -> {
+          Uri.Builder url =
+              Uri.parse("https://github.com/ArtyomKlimenko/codex_droid/issues/new")
+                  .buildUpon()
+                  .appendQueryParameter("template", "bug_report.yml");
+          if (include.isChecked()) url.appendQueryParameter("diagnostics", diagnostics);
+          try {
+            startActivity(
+                new Intent(Intent.ACTION_VIEW, url.build()).addCategory(Intent.CATEGORY_BROWSABLE));
+          } catch (ActivityNotFoundException e) {
+            hint(str(R.string.cannot_open_link_in_a));
+          }
+        });
+  }
+
+  private String bugReportDiagnostics() {
+    // Keep the report limited to build info and fixed status labels.
+    String screen = page == CONNECT ? "Setup" : page == THREAD ? "Chat" : "More";
+    String connection;
+    if (app.api.demo != null) connection = "Offline demo";
+    else if (!app.api.connected()) connection = "Not paired";
+    else if (online) connection = "Online";
+    else connection = connectionError.isEmpty() ? "Checking" : "Offline";
+
+    String report =
+        "Codex Droid " + installedVersion()
+            + "\nAndroid API " + Build.VERSION.SDK_INT
+            + "\nScreen: " + screen
+            + "\nConnection: " + connection;
+    return page == THREAD ? report + "\nCodex turn: " + bugReportTurn() : report;
+  }
+
+  private String bugReportTurn() {
+    if (external != null && external.optBoolean("active")) return "Running on desktop";
+    JSONObject current = job();
+    if (current == null) return "Idle";
+    switch (current.optString("state")) {
+      case "run":
+        return "Running";
+      case "question":
+        return "Waiting for input";
+      case "stopping":
+        return "Stopping";
+      case "done":
+        return "Completed";
+      case "stopped":
+        return "Stopped";
+      case "failed":
+        return "Failed";
+      default:
+        return "Unknown";
     }
   }
 

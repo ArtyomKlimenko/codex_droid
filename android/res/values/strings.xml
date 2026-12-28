@@ -24,6 +24,10 @@
     <string name="setup_step_install">"2. Install the Codex Droid bridge using the guide on GitHub. Start it in your project folder."</string>
     <string name="setup_step_pair">"3. Enter the PC address, match the fingerprint and enter the one-time code. Run codex-droid pair in another terminal for a new code."</string>
     <string name="setup_guide_on_github">"Setup guide on GitHub"</string>
+    <string name="report_a_bug">"Report a bug"</string>
+    <string name="bug_report_privacy">"The issue will be public and show your GitHub username. Remove private details from your description and any screenshot before sharing them on GitHub."</string>
+    <string name="bug_report_include_details">"Include technical details"</string>
+    <string name="bug_report_continue">"Continue to GitHub"</string>
     <string name="open_repository">"Open the Codex Droid project on GitHub"</string>
     <string name="verify_the_fingerprint">"Verify the fingerprint"</string>
     <string name="verify_instructions">"Compare all five groups with the PC terminal. Only enter the code if every group matches. It expires in 5 minutes."</string>

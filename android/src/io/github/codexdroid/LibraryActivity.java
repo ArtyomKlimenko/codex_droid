@@ -70,6 +70,8 @@ abstract class LibraryActivity extends Ui {
 
   abstract void receive(Intent intent);
 
+  abstract void reportBug();
+
   abstract boolean hasShared();
 
   abstract void dropShared();
@@ -315,6 +317,8 @@ abstract class LibraryActivity extends Ui {
             }),
         MATCH,
         46);
+    space(c, 6);
+    add(c, pill(str(R.string.report_a_bug), BLUE, faint(BLUE), this::reportBug), MATCH, 46);
     space(c, 15);
     LinearLayout trust = add(c, row(), MATCH, WRAP);
     trust.setGravity(Gravity.CENTER);
@@ -1389,18 +1393,15 @@ abstract class LibraryActivity extends Ui {
           }
         });
     line(settings, 60);
-    String version = "";
-    try {
-      version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-    } catch (Exception ignored) {
-    }
     option(
         settings,
         "refresh",
         MINT,
         str(R.string.check_for_updates),
-        "Codex Droid  " + version,
+        "Codex Droid  " + installedVersion(),
         updates::check);
+    line(settings, 60);
+    option(settings, "alert", BLUE, str(R.string.report_a_bug), "", this::reportBug);
     line(settings, 60);
     option(
         settings,
@@ -1436,6 +1437,14 @@ abstract class LibraryActivity extends Ui {
               MATCH,
               48);
         });
+  }
+
+  String installedVersion() {
+    try {
+      return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+    } catch (PackageManager.NameNotFoundException e) {
+      return "";
+    }
   }
 
   void pref(String key, Object value) {
