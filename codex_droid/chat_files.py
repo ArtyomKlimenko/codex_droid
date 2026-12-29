@@ -18,7 +18,9 @@ from .storage import redact
 MAX_FILE = 50_000_000
 FILE_ID = re.compile(r"[a-f0-9]{32}")
 FILE_MARKER = re.compile(r"^\[\[DROID_FILE:([^\r\n]+?)\]\]$", re.M)
-_MARKDOWN_LINK = re.compile(r"\[[^\[\]\r\n]*\]\(\s*(?:<([^<>\r\n]+)>|((?:[^()\r\n]|\([^()\r\n]*\))+))\s*\)")
+_MARKDOWN_LINK = re.compile(
+    r"!?\[[^\[\]\r\n]*\]\(\s*(?:<([^<>\r\n]+)>|((?:[^()\r\n]|\([^()\r\n]*\))+))\s*\)"
+)
 _CITATION = re.compile(r':codex-file-citation\{[^{}\n]*?\bpath="([^"\n]+)"[^{}\n]*\}')
 
 
@@ -77,6 +79,11 @@ class File:
     name: str
 
 
+def attachment_digest(chat_id, name):
+    """Android verifies the first 32 hex characters after hashing the original bytes."""
+    return hashlib.sha256((chat_id + "\0" + name + "\0").encode())
+
+
 def _local_document(target):
     target = unquote(target.strip())
     if target.startswith("sandbox:/mnt/data/"):
@@ -86,7 +93,9 @@ def _local_document(target):
     if ":" in target or target.startswith("//"):
         return None
     path = Path(target)
-    return path if path.suffix.lower() in {".docx", ".pdf"} else None
+    return (
+        path if path.suffix.lower() in {".docx", ".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif"} else None
+    )
 
 
 def display_attachments(text, names=None):
@@ -153,7 +162,7 @@ class ChatFiles:
     def save(self, name, stream):
         """Snapshot a checked attachment, preserving the stream for the sender."""
         _validate_name(name)
-        digest = hashlib.sha256((self.chat_id + "\0" + name + "\0").encode())
+        digest = attachment_digest(self.chat_id, name)
         position = stream.tell()
         with tempfile.TemporaryDirectory(dir=self.directory) as tmp:
             target = Path(tmp) / name

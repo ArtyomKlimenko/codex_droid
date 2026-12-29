@@ -136,20 +136,22 @@ final class Updates {
   private void show(LinearLayout actions, TextView info, JSONObject v) {
     boolean github =
         v == app.releases.available() || v == download.release && download.state.github;
+    String phone = screen.getString(R.string.phone_version, installed.versionName) + "\n";
     if (download.same(v, github)) {
       if (download.state.phase == UpdateState.Phase.ERROR) {
-        info.setText(download.error);
+        info.setText(phone + download.error);
         screen.primary(actions, str(R.string.retry), () -> prepare(v, github));
         return;
       }
       if (download.state.phase == UpdateState.Phase.READY && download.ready.isFile()) {
-        info.setText("Codex Droid " + v.optString("version") + " · " + str(R.string.update_ready));
+        info.setText(
+            phone + "Codex Droid " + v.optString("version") + " · " + str(R.string.update_ready));
         screen.primary(actions, str(R.string.install_update), () -> prepare(v, github));
         return;
       }
     }
     info.setText(
-        "Codex Droid "
+        phone + "Codex Droid "
             + v.optString("version")
             + "  ·  "
             + Ui.bytes(v.optLong("size"))

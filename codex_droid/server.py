@@ -255,6 +255,8 @@ class Service:
             result = await self.jobs.sync(data.get("since"), data.get("wait") is True)
         elif op == "start":
             result = await self.jobs.start(data)
+        elif op == "fork":
+            result = await self.jobs.fork_draft(data.get("id"))
         elif op == "answer":
             result = self.jobs.answer(data)
         elif op == "stop":
@@ -286,6 +288,7 @@ class Service:
                                 job.get("ended", 0) if job["state"] == "done" else 0,
                             )
                     result = await self.lib.home(data.get("force") is True, options=data, activity=activity)
+                    result["bridgeVersion"] = VERSION_NAME
                     if data.get("checkUpdate") is True:
                         with contextlib.suppress(Problem, OSError):
                             current = await asyncio.to_thread(self.version)
@@ -296,14 +299,14 @@ class Service:
                 elif op == "preview":
                     await self.lib.chat(tid)
                     async with self.previews:
-                        with self.archive(tid, data).open(data.get("file", "")) as (_, stream):
+                        with self.attachment(tid, data) as (_, stream):
                             result = await asyncio.to_thread(preview, stream, data.get("large") is True)
                 elif op == "settings":
                     result = await self.lib.settings(tid, fid)
                 elif op == "live":
                     result = await self.lib.live(tid)
                 elif op == "limits":
-                    result = dict(text=await self.lib.adapter.usage())
+                    result = await self.lib.adapter.usage()
                 elif op == "files":
                     await self.lib.chat(tid)
                     result = await asyncio.to_thread(self.lib.document_index, tid)
@@ -380,8 +383,11 @@ class Service:
             finally:
                 tmp.unlink(missing_ok=True)
 
-    def archive(self, tid, data):
-        return self.lib.images(tid) if data.get("photo") is True else self.lib.files(tid)
+    def attachment(self, tid, data):
+        key = data.get("file", "")
+        if data.get("photo") is True:
+            return self.lib.chat_images.open(tid, key, self.lib.images(tid))
+        return self.lib.files(tid).open(key)
 
     async def download(self, req):
         data = await json_body(req)
@@ -402,7 +408,7 @@ class Service:
             else:
                 tid = data.get("chat", "")
                 await self.lib.chat(tid)
-                _, file = stack.enter_context(self.archive(tid, data).open(data.get("file", "")))
+                _, file = stack.enter_context(self.attachment(tid, data))
             size = os.fstat(file.fileno()).st_size
             if mobile(req):
                 block = negotiated(req)

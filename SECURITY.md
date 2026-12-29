@@ -22,6 +22,8 @@ Only tapping **Install update** starts an APK download. The app builds the URL f
 
 Android stores the device credential and recent cached content encrypted with a key in Android Keystore. Preferences and manually downloaded files are separate. Device backup is disabled for this app. Use a screen lock and control notification previews. Temporary recordings and pending downloads may exist in the app's private storage.
 
+The phone can preview and save images attached to a chat. The bridge also recognizes images shared in Codex replies, generated outputs and local image attachments from Desktop. Outside the private archive it accepts regular PNG, JPEG, GIF and WebP files up to 50 MB under the chat working directory or the chat’s own `$CODEX_HOME/generated_images/<thread-id>` folder. It rejects symlinks, hard links and paths that traverse parent directories. The phone requests opaque, chat-specific IDs. Changing or replacing a referenced image requires refreshing the chat. The bridge never fetches remote image URLs. Previews load on tap by default. Automatic loading also uses mobile data when enabled. The phone keeps a small in-memory thumbnail cache and saves originals only when you choose a destination.
+
 The computer stores its identity, pairing database, task history, uploads, chat files, images and preferences under `~/.local/state/codex-droid` or `CODEX_DROID_HOME`. This must be a dedicated private directory owned by the account, mode `0700`. Do not sync it to a public location or place it inside a source checkout. Normal Codex data remains in its own profile. The bridge's desktop data is not separately encrypted at rest. Use disk encryption where appropriate.
 
 ## Disconnect or rotate

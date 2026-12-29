@@ -24,6 +24,8 @@ public final class DroidApp extends Application {
 
   final Handler ui = new Handler(Looper.getMainLooper());
   final ExecutorService pool = Executors.newFixedThreadPool(4);
+  // History, settings and image transfers can occupy every general worker on mobile data.
+  private final ExecutorService commands = Executors.newFixedThreadPool(2);
   final ExecutorService disk = Executors.newSingleThreadExecutor();
   Api api;
   ReleaseChecks releases;
@@ -77,9 +79,17 @@ public final class DroidApp extends Application {
   }
 
   void request(Task task, Result result, Failure failure) {
+    request(pool, task, result, failure);
+  }
+
+  void command(Task task, Result result, Failure failure) {
+    request(commands, task, result, failure);
+  }
+
+  private void request(ExecutorService executor, Task task, Result result, Failure failure) {
     final int auth = authGeneration;
     final int route = api.routeVersion;
-    pool.execute(
+    executor.execute(
         () -> {
           if (auth != authGeneration) return;
           try {
@@ -228,12 +238,19 @@ public final class DroidApp extends Application {
 
   JSONObject current(String chat, String id) {
     JSONArray list = array(snapshot, "jobs");
+    JSONObject exact = null, live = null;
     for (int i = 0; i < list.length(); i++) {
       JSONObject j = list.optJSONObject(i);
-      if ((!id.isEmpty() && id.equals(j.optString("id")))
-          || (!chat.isEmpty() && chat.equals(j.optString("chat")) && running(j))) return j;
+      if (!id.isEmpty() && id.equals(j.optString("id"))) {
+        if (chat.isEmpty()) return j;
+        exact = j;
+      }
+      if (chat.isEmpty() || !chat.equals(j.optString("chat")) || !running(j)) continue;
+      // A question on the first task takes precedence over its waiting continuation.
+      if (j.optJSONObject("question") != null) return j;
+      if (live == null || live.has("after")) live = j;
     }
-    return null;
+    return running(exact) ? exact : live != null ? live : exact;
   }
 
   void update(JSONObject next) {

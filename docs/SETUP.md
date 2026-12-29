@@ -43,11 +43,14 @@ Unsent uploads expire after 24 hours. The bridge prunes old task records after 3
 
 ## Using the app
 
-- The folder picker mirrors the desktop project list when available. With a CLI-only profile, the first folder appears after a thread has been saved. Start a new chat in the default working directory if the list is empty.
+- The folder picker includes empty projects and reads the current desktop catalog when available. With a CLI-only profile, the first folder appears after a thread has been saved. Start a new chat in the default working directory if the list is empty.
 - Long-press a chat to mark it as a favorite on this phone. History opens at the latest message. Load older pages from the top.
 - The model picker uses the catalog reported by your local CLI. Reasoning levels and usage information depend on the provider. Plan mode can ask for more input. Use Standard mode to carry out the plan.
 - Start up to six phone tasks in different chats. The PC continues processing while the phone disconnects. Use **Tasks** to reconnect. User-input questions time out after an hour. Review approvals before responding. If desktop Codex controls an active chat, you may need to answer, steer or stop from that window.
 - Attach up to 20 files, 25 MiB per file and 80 MiB total. Select **Share** in another app to send material into a draft. Ask for a finished file explicitly. The bridge archives files offered in the per-turn output directory up to 50 MB each. It does not expose a general file browser.
+- **Chats** shows the main Codex quota windows. Tap the remaining percentages for details or refresh. Automatic checks run while the list is visible, at most once every three minutes unless a task finishes.
+- If the active turn accepts steering, you can send it an update. Otherwise, queue one follow-up to run after it succeeds. When an idle window holds the chat on the PC, the bridge can withdraw its own unconsumed entry. Retry after closing that window or choose to open a copy, review the draft and send it there.
+- **More → Images in chats** defaults to **Load on tap**. **Always load previews** uses mobile data for visible thumbnails. The download arrow opens the Android file picker after the original passes verification. A changed project image requires a chat refresh.
 - **More** includes notification behavior, popup questions, text size, rotation, transfers and usage. Android or manufacturer battery restrictions can delay notifications. Open the app to resync after a force stop.
 
 ## Dictation
@@ -79,7 +82,7 @@ You can turn off **Check GitHub automatically** in the update panel. With system
 
 **Android 1.0.0 and 1.1.0.** These builds only check the paired PC. Run the [one-time command in the 1.2.0 notes](https://github.com/ArtyomKlimenko/codex_droid/releases/tag/v1.2.0) on that PC as the bridge user. It verifies the download and puts `update.apk` in `~/.local/state/codex-droid` or `CODEX_DROID_HOME`. Open **More → Check for updates** on the phone and confirm the upgrade. The existing bridge can stay running.
 
-To update the bridge, stop it after active tasks finish and install the new wheel URL with `pipx install --force "URL"`. Use the actual versioned wheel link from Releases. Keep your state directory private.
+The 1.4.0 project, queue and local image features require bridge 1.4.0 or later. To update the bridge, stop it after active tasks finish and install the new wheel URL with `pipx install --force "URL"`. Use the actual versioned wheel link from Releases. Keep your state directory private.
 
 ## Troubleshooting
 

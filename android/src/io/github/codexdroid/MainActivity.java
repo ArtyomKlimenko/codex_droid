@@ -243,7 +243,7 @@ public final class MainActivity extends LibraryActivity {
     JSONObject row = chats.byId.get(chat);
     if (!chat.isEmpty() && row == null) row = obj("id", chat, "title", value(job, "title"));
     restoring = job;
-    open(row, job, folder);
+    open(row, "draft".equals(value(job, "state")) ? null : job, folder);
   }
 
   @Override
@@ -332,6 +332,8 @@ public final class MainActivity extends LibraryActivity {
     if (draft != null) saveDraft(draft);
     cancelRecording(false);
     messages.clear();
+    previews.clear();
+    previewBusy = false;
     questionDialog = null;
     if (history != null) history.setAdapter(null);
     history = null;
@@ -666,7 +668,7 @@ public final class MainActivity extends LibraryActivity {
             draft.text = s;
             timer.removeCallbacks(saveLater);
             timer.postDelayed(saveLater, 650);
-            renderControls();
+            renderControls(true);
           }
         });
     microphone =
@@ -1324,9 +1326,25 @@ public final class MainActivity extends LibraryActivity {
     return name.toLowerCase(Locale.ROOT).matches(".*\\.(png|jpe?g|gif|webp)");
   }
 
+  // Keep the shared network pool available to the composer and history requests.
+  final ArrayDeque<Runnable> previews = new ArrayDeque<>();
+  boolean previewBusy;
+
+  void nextPreview() {
+    while (!previewBusy && !previews.isEmpty()) previews.removeFirst().run();
+  }
+
+  String imageKey(JSONObject request) {
+    return value(request, "chat")
+        + ":"
+        + request.optBoolean("photo")
+        + ":"
+        + value(request, "file");
+  }
+
   void loadImage(JSONObject request, ImageView image, TextView status, boolean large) {
     int g = generation;
-    String key = value(request, "file");
+    String key = imageKey(request);
     Bitmap cached = thumbnails.get(key);
     if (cached != null) {
       image.setImageBitmap(cached);
@@ -1335,6 +1353,7 @@ public final class MainActivity extends LibraryActivity {
         return;
       }
     }
+    if (!large) previewBusy = true;
     Dialog showing = large ? sheet : null;
     Bitmap[] result = new Bitmap[1];
     app.request(
@@ -1348,7 +1367,11 @@ public final class MainActivity extends LibraryActivity {
         },
         ignored -> {
           if (!here(g) || large && showing != sheet) return;
-          if (!large) thumbnails.put(key, result[0]);
+          if (!large) {
+            thumbnails.put(key, result[0]);
+            previewBusy = false;
+            nextPreview();
+          }
           image.setImageBitmap(result[0]);
           status.setVisibility(View.GONE);
         },
@@ -1356,6 +1379,10 @@ public final class MainActivity extends LibraryActivity {
           if (!here(g) || large && showing != sheet) return;
           status.setText(large ? explain(error) : str(R.string.tap_to_open));
           if (cached == null) image.setVisibility(View.GONE);
+          if (!large) {
+            previewBusy = false;
+            nextPreview();
+          }
         });
   }
 
@@ -1404,13 +1431,60 @@ public final class MainActivity extends LibraryActivity {
             "photo",
             photo);
     LinearLayout tile = inset(add(parent, col(), MATCH, WRAP), 0, 8, 2, 0);
-    pad(tile, 6, 6, 6, 6);
+    pad(tile, 10, 5, 3, 5);
+    LinearLayout header = add(tile, row(), MATCH, WRAP);
+    add(header, symbol("image", BLUE, 20), 26, 28);
+    space(header, 8);
+    LinearLayout caption = add(header, col(), 0, WRAP, 1);
+    limit(label(caption, name, 14, TEXT, true), 2);
+    TextView status = label(caption, str(R.string.load_image), 13, BLUE, false);
+    action(header, "download", str(R.string.save_original), MINT, () -> saveTo(name, data));
     ImageView image = add(tile, new ImageView(this), MATCH, 158);
+    image.setVisibility(View.GONE);
     image.setScaleType(ImageView.ScaleType.FIT_CENTER);
     image.setContentDescription(str(R.string.open_prefix) + name);
-    TextView status = middle(label(tile, str(R.string.downloading), 13, SUB, false));
-    touch(tile, INPUT, 12, () -> picture(data));
-    loadImage(data, image, status, false);
+    int g = generation;
+    Runnable reveal =
+        () -> {
+          if (!here(g) || !tile.isAttachedToWindow()) return;
+          touch(tile, INPUT, 12, () -> picture(data));
+          image.setVisibility(View.VISIBLE);
+          status.setText(R.string.loading_image);
+          previews.add(
+              () -> {
+                if (here(g) && tile.isAttachedToWindow()) loadImage(data, image, status, false);
+              });
+          nextPreview();
+        };
+    touch(
+        tile,
+        INPUT,
+        12,
+        () -> {
+          // A manual tap often expands the last message below the composer.
+          // Scroll only on that tap, never as automatic previews arrive.
+          image.addOnLayoutChangeListener(
+              new View.OnLayoutChangeListener() {
+                public void onLayoutChange(
+                    View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                  if (b <= t) return;
+                  v.removeOnLayoutChangeListener(this);
+                  v.post(
+                      () -> {
+                        if (!here(g) || !v.isShown()) return;
+                        Rect rect = new Rect();
+                        v.getDrawingRect(rect);
+                        v.requestRectangleOnScreen(rect, true);
+                      });
+                }
+              });
+          reveal.run();
+        });
+    if (thumbnails.get(imageKey(data)) != null || app.prefs.getBoolean("autoImages", false)) {
+      image.setVisibility(View.VISIBLE);
+      status.setText(R.string.loading_image);
+      tile.post(reveal);
+    }
   }
 
   final class MessageView {
@@ -1465,26 +1539,7 @@ public final class MainActivity extends LibraryActivity {
       JSONArray images = array(j, "images");
       for (int i = 0; i < images.length(); i++) {
         JSONObject file = images.optJSONObject(i);
-        if (i < 3) thumbnail(links, file, true);
-        else {
-          JSONObject data =
-              obj(
-                  "chat",
-                  tid,
-                  "file",
-                  value(file, "id"),
-                  "name",
-                  value(file, "name"),
-                  "photo",
-                  true);
-          option(
-              links,
-              "image",
-              BLUE,
-              value(file, "name"),
-              bytes(file.optLong("size")),
-              () -> picture(data));
-        }
+        thumbnail(links, file, true);
       }
       if (!personal && j.optBoolean("missing"))
         label(links, str(R.string.missing_document), 13, AMBER, false);
@@ -1654,6 +1709,13 @@ public final class MainActivity extends LibraryActivity {
     if (!running(j) && !jid.equals(seenDone)) {
       seenDone = jid;
       if (j.optString("state").equals("done")) provisional = "";
+      if (jid.equals(pendingJob)
+          && "desktop_idle".equals(value(j, "reason"))
+          && sheet == null
+          && app.active == this) {
+        provisional = "";
+        detail(j);
+      }
       if (!tid.isEmpty()) readHistory("", true);
       settings = null;
       loadSettings();
@@ -1680,7 +1742,19 @@ public final class MainActivity extends LibraryActivity {
         && draft.loaded) showQuestion(j);
   }
 
+  private boolean canQueue(JSONObject j) {
+    return j != null
+        && !tid.isEmpty()
+        && "run".equals(value(j, "state"))
+        && !j.optBoolean("steer")
+        && j.optBoolean("canQueue");
+  }
+
   void renderControls() {
+    renderControls(false);
+  }
+
+  private void renderControls(boolean textChangedOnly) {
     if (page != THREAD || draft == null || send == null) return;
     JSONObject j = job();
     boolean active = running(j), question = active && j.optJSONObject("question") != null;
@@ -1693,29 +1767,10 @@ public final class MainActivity extends LibraryActivity {
     boolean blocked = !draft.loaded || draft.transfers > 0 || draft.submitting || voice || overflow;
     boolean can =
         !blocked
-            && (!active || steering || question)
+            && (!active || steering || question || canQueue(j))
             && (!draft.text.trim().isEmpty() || !draft.files.isEmpty() || question);
     send.setEnabled(can);
     send.setAlpha(can ? 1f : .38f);
-    clip.setEnabled(!active && !draft.submitting && !voice && draft.loaded);
-    clip.setAlpha(clip.isEnabled() ? 1f : .4f);
-    microphone.setEnabled(!draft.recordingUpload && !draft.submitting && !question && draft.loaded);
-    microphone.style(voice ? "stop" : "mic", voice ? RED : SUB);
-    microphone.setContentDescription(
-        voice ? str(R.string.finish_recording) : str(R.string.record_audio));
-    input.setHint(
-        draft.submitting
-            ? str(R.string.sending_to_pc)
-            : question
-                ? str(R.string.open_the_question)
-                : steering
-                    ? str(R.string.steer_this_task)
-                    : desktop
-                        ? str(R.string.queue_on_pc)
-                        : app.api.demo != null
-                            ? str(R.string.demo_message)
-                            : str(R.string.message_codex));
-    input.setEnabled(!draft.submitting && draft.loaded && !voice);
     if (overflow) {
       helper.setTag(Boolean.TRUE);
       message(getString(R.string.too_many_characters, InputLimits.length(draft.text), limit), true);
@@ -1728,6 +1783,30 @@ public final class MainActivity extends LibraryActivity {
       else if (draft.recordingUpload) message(str(R.string.transcribing_on_pc), false);
       else if (draft.transfers > 0) message(str(R.string.sending_files) + draft.transfers, false);
     }
+    // Keep task views and listeners intact while typing.
+    if (textChangedOnly) return;
+    clip.setEnabled(!active && !draft.submitting && !voice && draft.loaded);
+    clip.setAlpha(clip.isEnabled() ? 1f : .4f);
+    microphone.setEnabled(!draft.recordingUpload && !draft.submitting && !question && draft.loaded);
+    microphone.style(voice ? "stop" : "mic", voice ? RED : SUB);
+    microphone.setContentDescription(
+        voice ? str(R.string.finish_recording) : str(R.string.record_audio));
+    String hint =
+        draft.submitting
+            ? str(R.string.sending_to_pc)
+            : question
+                ? str(R.string.open_the_question)
+                : steering
+                    ? str(R.string.steer_this_task)
+                    : desktop || canQueue(j)
+                        ? str(R.string.queue_on_pc)
+                        : active
+                            ? str(R.string.wait_until_the_task_finishes)
+                            : app.api.demo != null
+                                ? str(R.string.demo_message)
+                                : str(R.string.message_codex);
+    if (!TextUtils.equals(input.getHint(), hint)) input.setHint(hint);
+    input.setEnabled(!draft.submitting && draft.loaded && !voice);
     boolean visible = j != null || desktop;
     tracker.setVisibility(visible && (!compact || question) ? View.VISIBLE : View.GONE);
     if (!visible) return;
@@ -1885,7 +1964,7 @@ public final class MainActivity extends LibraryActivity {
     Dialog d = sheet;
     JSONObject data =
         obj("id", value(job, "id"), "question", value(q, "id"), "choice", index, "text", text);
-    app.request(
+    app.command(
         () -> app.api.call("answer", data),
         r -> {
           if (!alive()) return;
@@ -1910,7 +1989,8 @@ public final class MainActivity extends LibraryActivity {
     final String submittedText = d.text;
     final String raw = d.text.trim().isEmpty() ? "" : d.text;
     JSONObject j = job();
-    if (running(j)) {
+    boolean enqueue = canQueue(j);
+    if (running(j) && !enqueue) {
       if (j.optJSONObject("question") != null) {
         showQuestion(j);
         return;
@@ -1925,7 +2005,7 @@ public final class MainActivity extends LibraryActivity {
       d.submitting = true;
       d.error = "";
       renderControls();
-      app.request(
+      app.command(
           () -> app.api.call("steer", obj("id", j.optString("id"), "text", raw)),
           success -> {
             d.submitting = false;
@@ -1953,14 +2033,37 @@ public final class MainActivity extends LibraryActivity {
     for (JSONObject file : d.files) uploads.put(value(file, "id"));
     final String key;
     String m = model, e = effort;
-    if (settings != null && array(settings, "models").length() == 0) {
+    boolean useOwnerSettings =
+        enqueue
+            || (external != null && external.optBoolean("active") && !d.override)
+            || (settings != null && array(settings, "models").length() == 0);
+    if (useOwnerSettings) {
       m = "";
       e = "";
     }
     JSONObject payload =
         obj(
-            "chat", tid, "folder", fid, "text", raw, "model", m, "effort", e, "mode", mode,
-            "uploads", uploads);
+            "chat",
+            tid,
+            "folder",
+            fid,
+            "text",
+            raw,
+            "model",
+            m,
+            "effort",
+            e,
+            "mode",
+            useOwnerSettings ? "" : mode,
+            "uploads",
+            uploads);
+    if (enqueue) {
+      try {
+        payload.put("after", value(j, "id"));
+      } catch (JSONException impossible) {
+        throw new AssertionError(impossible);
+      }
+    }
     String signature = digest(payload.toString());
     // Store just enough to acknowledge a lost start response from a later sync.
     // Text, settings and individual attachments can all change independently.
@@ -1995,7 +2098,7 @@ public final class MainActivity extends LibraryActivity {
     app.prefs.edit().putLong("tracking." + key, System.currentTimeMillis() / 1000).apply();
     app.submitting++;
     app.beginWatch();
-    app.request(
+    app.command(
         () -> app.api.call("start", payload),
         result -> {
           app.submitting = Math.max(0, app.submitting - 1);

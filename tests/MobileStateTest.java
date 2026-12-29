@@ -245,6 +245,14 @@ public final class MobileStateTest {
       assert !InputLimits.tooLong(text + "💬", limit);
       assert InputLimits.tooLong(text + "💬Я", limit);
     }
+    assert UsageSummary.legacy(
+            "5 ч · осталось 82%, обновление 01.01\n7 дн. · осталось 0%, обновление 02.01")
+        .equals("5 ч  82%  ·  7 дн.  0%");
+    assert UsageSummary.legacy(
+            "Codex\n5h · 99.5% left, resets tomorrow\nOther\n1d · 75% left, resets later")
+        .equals("5h  99.5%");
+    assert UsageSummary.legacy("No usage windows").isEmpty();
+    assert UsageSummary.legacy("Other\n1d · 75% left, resets later").isEmpty();
     drafts();
     exports();
     updates();

@@ -38,7 +38,10 @@ def filename(raw):
 
 def is_image_file(path):
     with path.open("rb") as source:
-        header = source.read(12)
+        return image_header(source.read(12))
+
+
+def image_header(header):
     return (
         header.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a"))
         or header[:4] == b"RIFF"

@@ -11,6 +11,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 from .chat_files import ChatFiles, display_attachments
+from .chat_images import ChatImages
 from .codex_adapter import CodexAdapter, _activity, _connection, _writer_held
 from .lang import language, tr
 from .projects import codex_folders
@@ -61,12 +62,14 @@ class Library:
         self.folders = {}
 
         self.refreshed = -100
+        self.indexed = -100
         self.lock = asyncio.Lock()
         self.cursors = OrderedDict()
         self.pages = OrderedDict()
         self.catalog = None
         self.changes = 0
         self.history_cache = OrderedDict()
+        self.chat_images = ChatImages()
         self.history_order = 0
         self.discovered = {}
         self.assignments = load(root / "assignments.json")
@@ -111,7 +114,7 @@ class Library:
             if time.monotonic() - self.refreshed < (0.5 if force else 18):
                 return
             changes = self.changes
-            rows = await self.adapter.list_chats(details=True)
+            rows, projects = await self.adapter.list_library()
             index = {x["id"]: x.copy() for x in rows}
             for tid, row in list(self.discovered.items()):
                 if tid in index or time.time() - row["updated"] > 180:
@@ -120,15 +123,16 @@ class Library:
                     index[tid] = row.copy()
             self.chats, self.folders = (
                 index,
-                await asyncio.to_thread(self._group, index, self.assignments.copy()),
+                await asyncio.to_thread(self._group, index, self.assignments.copy(), projects),
             )
-            self.refreshed = time.monotonic() if changes == self.changes else -100
+            self.indexed = time.monotonic()
+            self.refreshed = self.indexed if changes == self.changes else -100
             self.catalog = None
 
     @staticmethod
-    def _group(index, assignments):
+    def _group(index, assignments, projects):
         folders = {}
-        for folder in codex_folders(list(index.values()), assignments):
+        for folder in codex_folders(list(index.values()), assignments, projects):
             fid = project_key(folder)
             folders[fid] = folder
             for chat in folder.chats:
@@ -236,6 +240,10 @@ class Library:
     async def chat(self, tid):
         if not tid:
             raise Problem(tr("Выберите чат.", "Select a chat."))
+        # A changed turn invalidates the home feed and its history, not the identity
+        # of every chat. Keep the same 18 s validation window for known chat IDs.
+        if tid in self.chats and time.monotonic() - self.indexed < 18:
+            return self.chats[tid]
         await self.refresh()
         if tid not in self.chats:
             await self.refresh(True)
@@ -273,13 +281,18 @@ class Library:
         return saved
 
     def image_refs(self, tid, paths):
-        # A localImage can also be a screenshot from Desktop or an unrelated
-        # path. Never expose a filesystem path or open it directly from history.
+        # Desktop uploads outside the project are not implicitly available.
+        # Only accept a checked image reference or this chat's private copy.
         archive = self.images(tid)
         refs = []
         for raw in paths[:20]:
             path = Path(raw)
             if path.parent.parent != archive.directory:
+                with contextlib.suppress(ValueError, OSError):
+                    if path.is_absolute():
+                        ref = self.chat_images.register(tid, self.chats.get(tid, {}).get("cwd"), raw)
+                        if ref:
+                            refs.append(ref)
                 continue
             key = path.parent.name
             with contextlib.suppress(ValueError, OSError):
@@ -331,17 +344,25 @@ class Library:
     def _messages(self, tid, raw, refs):
         messages = []
         for item in raw:
-            images, names, turn = [], [], ""
+            images, names, turn, paths = [], [], "", []
             if isinstance(item, tuple):
                 item, paths, *identity = item
                 if identity:
                     turn = identity[0]
-                if paths:
+                if paths and item.startswith("Вы · "):
                     with contextlib.suppress(ValueError, OSError):
                         images = self.image_refs(tid, paths)
                     for _ in images:
                         item = item.removesuffix("\n[Изображение]")
+            if item.startswith("Codex · "):
+                text, images = self.chat_images.reply(
+                    tid, self.chats.get(tid, {}).get("cwd"), item.removeprefix("Codex · "), paths
+                )
+                item = "Codex · " + text
             row = short_message(item, names)
+            if row["role"] == "bot" and images and names:
+                # Prefer the archived copy when a generated image was also attached.
+                images = [f for f in images if f["name"] not in names or f["name"] not in refs]
             if not row["text"] and not images:
                 continue
             text = row["text"] or tr("Фото", "Photo")

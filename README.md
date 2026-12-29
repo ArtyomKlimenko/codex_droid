@@ -27,6 +27,10 @@ Codex Droid is an independent, self-hosted Android companion for [OpenAI Codex](
 
 **Already on 1.0.0 or 1.1.0?** These versions check the paired PC. Use the [one-time command in the 1.2.0 release notes](https://github.com/ArtyomKlimenko/codex_droid/releases/tag/v1.2.0) to offer the upgrade from your computer. Keep your existing bridge and pairing. [Update details](docs/SETUP.md#updating)
 
+**New in 1.4.0.** Tap the remaining usage on **Chats** for reset times. **Folders** includes empty projects and follows chats you moved to a different project on the computer.
+
+The update banner shows the available version. To see the version installed on the phone, open **More** and look under **Check for updates**. You can upgrade directly from 1.2.0 to the latest release. For the full project list, queued messages and images from project folders, also update the PC bridge using the [quick start](#quick-start) below. Then open **Folders** and tap **Refresh**. Your pairing stays in place.
+
 ## Connect over mobile data
 
 **[Remote access guide](docs/REMOTE.en.md)** · With 1.3.0 you can use the same address at home and on the go. Connect Tailscale on both devices and run `codex-droid --tailscale`. If you already manage a VPS, the guide also covers an optional TCP relay with a reverse SSH tunnel and no phone VPN.
@@ -40,7 +44,7 @@ For real tasks, use your own computer with Codex CLI, Python 3.11+ and [pipx](ht
 1. **On your computer**, [install Codex CLI](https://developers.openai.com/codex/cli/), sign in with `codex login` and check that `codex` works. Install the bridge from this release. When upgrading, let active jobs finish, stop the bridge and add `--force`. From a source checkout, use `pipx install .`.
 
    ```bash
-   pipx install "https://github.com/ArtyomKlimenko/codex_droid/releases/download/v1.3.0/codex_droid-1.3.0-py3-none-any.whl"
+   pipx install "https://github.com/ArtyomKlimenko/codex_droid/releases/download/v1.4.0/codex_droid-1.4.0-py3-none-any.whl"
    ```
 
 2. For home Wi-Fi, run `codex-droid` in your project directory. Choose the computer's private IPv4 address when prompted. Keep the terminal open. To specify the address directly, run `codex-droid --host 192.168.1.5` using **your** PC's address.
@@ -55,8 +59,10 @@ Run `codex-droid pair` in a second terminal for a new code. A successful pairing
 | On your phone | What happens |
 | --- | --- |
 | Browse projects | Search chats, long-press a favorite, load earlier messages and reopen cached history. The bridge uses desktop projects when available and groups CLI threads by directory otherwise. |
-| Choose how Codex works | Select a model, reasoning effort and Plan mode where available. Inspect usage windows in **More**. |
+| Choose how Codex works | Select a model, reasoning effort and Plan mode where available. See remaining usage on **Chats** and reset times in **More**. |
 | Switch between tasks | See elapsed time, progress, changed files and short diffs. Respond to questions, steer or stop requests started on the phone. |
+| Continue an active chat | Send a follow-up to the current task or queue a message for the next turn. If an idle desktop window keeps the chat locked, close it and retry or choose to continue in a copy with the same history. |
+| View images | Tap a card to load a preview, tap again to zoom or use the download arrow to save the original. For automatic previews, select **More → Images in chats → Always load previews**. |
 | Share files | Add pictures and documents through Android's file picker or Share menu. Ask Codex to send back a file, then choose its destination. |
 | Dictate | Install the [optional speech model](docs/SETUP.md#dictation) on your PC. Review the transcript before sending. |
 | Report a bug | Review the optional diagnostics from **More → Report a bug**, then describe the problem and attach a screenshot in the public GitHub issue form. |

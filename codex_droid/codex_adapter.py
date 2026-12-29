@@ -27,6 +27,10 @@ class ExternalTurn(RpcError):
     """The desktop owns this turn and its interruption wasn't confirmed."""
 
 
+class IdleDesktop(RpcError):
+    """A separate idle owner did not pick up our message, and deletion was confirmed."""
+
+
 class CheckQueue(RpcError):
     """Reconcile the desktop queue or history before trying to send again."""
 
@@ -343,6 +347,14 @@ def _history_messages(items, *, include_images=False):
             None,
         )
     messages = []
+    generated = [
+        item["savedPath"]
+        for item in items
+        if include_images
+        and item["type"] == "imageGeneration"
+        and item.get("status") == "completed"
+        and isinstance(item.get("savedPath"), str)
+    ]
     for item in items:
         if item["type"] == "userMessage":
             text = _user_text(item)
@@ -356,15 +368,19 @@ def _history_messages(items, *, include_images=False):
                         and isinstance(part.get("path"), str)
                     ]
                 # Only the Android reader receives these references. It checks them
-                # against the chat's own archive before exposing an opaque file ID.
+                # against the chat's archive and image roots before issuing an ID.
                 messages.append(("Вы · " + text, paths) if paths else "Вы · " + text)
         elif item["type"] == "agentMessage" and (
             item.get("phase") == "final_answer" or item is legacy_answer
         ):
             if item.get("text"):
-                messages.append("Codex · " + item["text"])
+                answer = "Codex · " + item["text"]
+                messages.append((answer, generated) if generated else answer)
+                generated = []
         elif item["type"] == "plan" and item.get("text"):
             messages.append("Codex · " + item["text"])
+    if generated:
+        messages.append(("Codex · ", generated))
     return messages
 
 
@@ -427,7 +443,7 @@ async def _visible_turn_items(rpc, chat_id, turn_id):
         visible.extend(
             entry["item"]
             for entry in response["data"]
-            if entry["item"]["type"] in ("agentMessage", "userMessage", "plan")
+            if entry["item"]["type"] in ("agentMessage", "userMessage", "plan", "imageGeneration")
         )
         cursor = response.get("nextCursor")
         if not cursor:
@@ -622,23 +638,50 @@ def _format_window(window, fallback_name):
         else:
             name = tr(f"{minutes} мин", f"{minutes} min")
     used = window.get("usedPercent")
-    left = (
-        tr(f"осталось {max(0, min(100, 100 - used)):g}%", f"{max(0, min(100, 100 - used)):g}% left")
-        if isinstance(used, (int, float)) and math.isfinite(used)
-        else tr("остаток неизвестен", "remaining usage unknown")
-    )
+    remaining = None
+    left = tr("остаток неизвестен", "remaining usage unknown")
+    if type(used) in (int, float) and math.isfinite(used):
+        remaining = max(0, min(100, 100 - used))
+        left = tr(f"осталось {remaining:g}%", f"{remaining:g}% left")
     reset = window.get("resetsAt")
     stamp = tr("время обновления неизвестно", "reset time unknown")
     if isinstance(reset, (int, float)):
         with suppress(ValueError, OverflowError, OSError):
             local = datetime.fromtimestamp(reset).astimezone()
             stamp = tr(f"обновление {local:%d.%m %H:%M %Z}", f"resets {local:%d %b %H:%M %Z}")
-    return f"{name} · {left}, {stamp}"
+    return f"{name} · {left}, {stamp}", (f"{name}  {remaining:g}%" if remaining is not None else "")
+
+
+async def _list_projects(rpc):
+    """Include empty projects. Older servers may expose only thread/list."""
+    projects, seen = [], set()
+    cursor = None
+    with suppress(RpcError, TimeoutError):
+        async with asyncio.timeout(4):
+            while True:
+                page = await rpc.call("project/list", {"limit": 100, "cursor": cursor})
+                if not isinstance(page, dict) or not isinstance(page.get("data"), list):
+                    break
+                projects.extend(page["data"])
+                cursor = page.get("nextCursor")
+                if not cursor:
+                    return projects
+                if not isinstance(cursor, str) or cursor in seen:
+                    break
+                seen.add(cursor)
+    # A partial catalog would hide folders from later pages. Fall back to the
+    # Desktop snapshot if the request times out, fails or repeats a cursor.
+    return []
 
 
 class CodexAdapter:
     def __init__(self, cwd):
         self.cwd = Path(cwd).expanduser().resolve()
+
+    async def fork(self, chat_id):
+        async with _connection(self.cwd) as rpc:
+            response = await rpc.call("thread/fork", {"threadId": chat_id, "excludeTurns": True})
+            return response["thread"]["id"]
 
     async def model_options(self, chat_id=None, *, cwd=None, isolated=False):
         workdir = self.cwd if chat_id or cwd is None else Path(cwd).expanduser().absolute()
@@ -690,8 +733,11 @@ class CodexAdapter:
         result = await self.read_limits()
         buckets = dict(result.get("rateLimitsByLimitId") or {})
         main = result.get("rateLimits") or {}
-        if main and (main.get("limitId") or not buckets):
-            buckets.setdefault(main.get("limitId") or "codex", main)
+        main_id = main.get("limitId") or "codex"
+        if main and (main.get("primary") or main.get("secondary")):
+            buckets.setdefault(main_id, main)
+        summary_id = "codex" if "codex" in buckets else main_id
+        summary = []
         lines = []
         for key, bucket in buckets.items():
             windows = [
@@ -705,7 +751,9 @@ class CodexAdapter:
             if windows:
                 if len(buckets) > 1:
                     lines.append(bucket.get("limitName") or key)
-                lines.extend(windows)
+                lines.extend(detail for detail, _ in windows)
+                if key == summary_id:
+                    summary = [short for _, short in windows if short]
         if not lines:
             lines.append(
                 tr(
@@ -720,9 +768,18 @@ class CodexAdapter:
                     "Codex says regular requests are currently unavailable.",
                 )
             )
-        return "\n".join(lines)
+        return dict(
+            text="\n".join(lines),
+            summary="  ·  ".join(summary),
+            blocked=result.get("ordinaryUsageAllowed") is False,
+        )
 
     async def list_chats(self, *, details=False):
+        chats, _ = await self.list_library(details=details)
+        return chats
+
+    async def list_library(self, *, details=True):
+        """Read both catalogs over one connection, including projects with no threads."""
         chats = []
         async with _connection(self.cwd) as rpc:
             cursor = None
@@ -780,7 +837,7 @@ class CodexAdapter:
                     )
                     if chat["active"]:
                         chat["started"] = turn.get("startedAt") or 0
-            return chats
+            return chats, await _list_projects(rpc) if details else []
 
     async def history_turns(self, chat_id, cursor=None, *, include_images=False):
         async with _connection(self.cwd) as rpc:
@@ -1082,6 +1139,7 @@ class CodexAdapter:
         turn_id = None
         previous = None
         missing_since = None
+        idle_since = None
         owns_recovered_thread = False
         recovery = None
         writer_missing = False
@@ -1153,6 +1211,7 @@ class CodexAdapter:
                 else:
                     position = await _queue_position(rpc, chat_id, queue_id)
                     if position is None:
+                        idle_since = None
                         # The owner dequeues just before persisting the first user item.
                         if missing_since is None:
                             missing_since = time.monotonic()
@@ -1180,7 +1239,14 @@ class CodexAdapter:
                                 if position is None:
                                     continue
                                 if position:
-                                    raise CheckQueue("An earlier message is still queued on the PC.")
+                                    # An earlier submission is not ours to start or remove.
+                                    removed = await rpc.call(
+                                        "thread/queue/delete",
+                                        {"threadId": chat_id, "queuedSubmissionId": queue_id},
+                                    )
+                                    if removed.get("deleted"):
+                                        raise IdleDesktop()
+                                    continue
                                 recovery = asyncio.create_task(
                                     rpc.call(
                                         "thread/queue/start",
@@ -1193,6 +1259,32 @@ class CodexAdapter:
                                     raise CheckQueue("Check the queue on the PC before resending.") from exc
                                 rpc.own_turn = started["turn"]["id"]
                                 continue
+                    else:
+                        # A *separate* desktop process can keep the writer lock while idle.
+                        # Its queue runs automatically only at the end of an active turn.
+                        # In a disk-only view a running turn is reported as interrupted
+                        # without completedAt. Never withdraw a message in that case.
+                        latest = next(iter(page["data"]), None)
+                        if (
+                            latest
+                            and latest.get("completedAt") is None
+                            and latest.get("status")
+                            not in (
+                                "completed",
+                                "failed",
+                            )
+                        ):
+                            idle_since = None
+                        elif idle_since is None:
+                            idle_since = time.monotonic()
+                        elif time.monotonic() - idle_since >= 8:
+                            removed = await rpc.call(
+                                "thread/queue/delete", {"threadId": chat_id, "queuedSubmissionId": queue_id}
+                            )
+                            if removed.get("deleted"):
+                                raise IdleDesktop()
+                            # The owner may have picked it up between the two RPCs.
+                            idle_since = None
                 await asyncio.sleep(2)
         except asyncio.CancelledError:
             result = await enqueue

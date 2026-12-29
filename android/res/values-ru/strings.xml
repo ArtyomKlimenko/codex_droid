@@ -109,6 +109,11 @@
     <string name="showing_the_first_part_of">"Показано начало изменений."</string>
     <string name="back_to_task">"К задаче"</string>
     <string name="codex_limits">"Лимиты Codex"</string>
+    <string name="older_bridge">"Для полного списка проектов, очереди сообщений и картинок из папок обновите сервер на ПК до версии 1.4.0 или новее. Повторная привязка не нужна."</string>
+    <string name="limits_remaining">"Остаток лимита"</string>
+    <string name="limits_details">"Подробнее"</string>
+    <string name="limits_retry">"Повторить"</string>
+    <string name="limits_blocked">"Запросы недоступны"</string>
     <string name="remaining_usage_and_reset_times">"Остаток и время обновления"</string>
     <string name="replies_and_questions">"Ответы и вопросы"</string>
     <string name="notifications">"Уведомления"</string>
@@ -154,6 +159,9 @@
     <string name="notification_settings">"Настройки уведомлений"</string>
     <string name="checking_subscription">"Проверяю подписку…"</string>
     <string name="update_prefix">"Обновить Codex Droid до "</string>
+    <string name="phone_version">"На телефоне установлена версия %1$s"</string>
+    <string name="bridge_version">"Сервер на ПК · %1$s"</string>
+    <string name="folder_removed">"Список проектов на ПК изменился. Выберите папку заново."</string>
     <string name="open_a_chat_and_use">"Откройте чат и выберите файл через скрепку."</string>
     <string name="cannot_open_attachment">"Не удалось открыть вложение"</string>
     <string name="add_to_draft">"Добавить в черновик?"</string>
@@ -210,6 +218,12 @@
     <string name="tap_to_open">"Нажмите, чтобы открыть"</string>
     <string name="image">"Изображение"</string>
     <string name="loading_image">"Загружаю изображение…"</string>
+    <string name="chat_images">"Картинки в чатах"</string>
+    <string name="images_on_tap">"Загружать по нажатию"</string>
+    <string name="images_on_tap_hint">"Нажмите на картинку, чтобы увидеть её в переписке. Так расходуется меньше трафика."</string>
+    <string name="images_always">"Всегда загружать превью"</string>
+    <string name="images_always_hint">"Показывать картинки автоматически, даже через мобильную сеть. Оригиналы загружаются только при сохранении."</string>
+    <string name="load_image">"Нажмите, чтобы загрузить"</string>
     <string name="save_original">"Сохранить оригинал"</string>
     <string name="toggle_zoom">"Увеличить или вписать в экран"</string>
     <string name="open_prefix">"Открыть "</string>
@@ -234,6 +248,8 @@
     <string name="open_the_question">"Откройте вопрос"</string>
     <string name="steer_this_task">"Уточнить задачу"</string>
     <string name="queue_on_pc">"В очередь на ПК"</string>
+    <string name="continue_in_copy">"Продолжить в копии"</string>
+    <string name="copy_draft_hint">"Откроется отдельный чат с историей и черновиком. Вы сами решите, когда его отправить."</string>
     <string name="transcribing_on_pc">"Распознаю речь на ПК…"</string>
     <string name="sending_files">"Передаю файлы на ПК…  "</string>
     <string name="approval_needed">"Нужно разрешение"</string>

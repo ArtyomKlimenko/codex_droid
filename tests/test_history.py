@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from codex_droid.chat_files import published_attachments
 from codex_droid.codex_adapter import _history_turn
 from codex_droid.lang import language
 from codex_droid.library import Problem
@@ -102,6 +103,77 @@ class History(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([f.id for f in self.files.list()], [live.id])
         with self.assertRaises(ValueError), self.files.open(lost.id):
             pass
+
+    async def test_generated_picture_without_final_text_and_outbox_markdown(self):
+        home = self.fake.root
+        image = home / "generated_images" / self.tid / "ig_output.png"
+        image.parent.mkdir(parents=True)
+        image.write_bytes(b"\x89PNG\r\n\x1a\n" + b"demo")
+        item = dict(type="imageGeneration", status="completed", savedPath=str(image))
+        self.fake.history[self.tid] = _history_turn({"id": "turn1"}, [item], include_images=True)[1]
+        (row,) = (await self.lib.history(self.tid))["messages"]
+        self.assertEqual(row["role"], "bot")
+        self.assertEqual(row["turnId"], "turn1")
+        self.assertEqual(row["images"][0]["name"], image.name)
+        self.assertNotIn(str(home), str(row))
+        self.assertFalse(_history_turn({"id": "turn1"}, [item])[1])
+
+        self.fake.history[self.tid] = [
+            f'Codex · Done\n:codex-file-citation{{path="{image}" purpose="output"}}',
+            f'Codex · :codex-file-citation{{path="{image}" purpose="input"}}',
+        ]
+        output, other = (await self.lib.history(self.tid, force=True))["messages"]
+        self.assertEqual(output["images"], row["images"])
+        self.assertEqual(output["text"], "Done")
+        self.assertNotIn("images", other)
+
+        outbox = home / "turn" / "files"
+        outbox.mkdir(parents=True)
+        (outbox / image.name).write_bytes(image.read_bytes())
+        reply = f"![Image]({outbox / image.name})"
+        self.assertIn(f"[[DROID_FILE:{image.name}]]", published_attachments(reply, outbox))
+        self.assertEqual(published_attachments(f"![Image]({image})", outbox), f"![Image]({image})")
+
+    async def test_project_picture_scope_and_file_checks(self):
+        folder = Path(self.fake.records[self.tid]["cwd"])
+        raw = b"\x89PNG\r\n\x1a\nexample"
+        (folder / "good.png").write_bytes(raw)
+        (folder / "fake.png").write_text("not an image")
+        (folder / ".hidden.png").write_bytes(raw)
+        outside = folder.parent / "other.png"
+        outside.write_bytes(raw)
+        (folder / "alias.png").symlink_to(outside)
+        (folder / "link.png").hardlink_to(outside)
+        (folder / "linked").symlink_to(folder)
+        other = folder.parent / "generated_images" / "mobile1" / "image.png"
+        other.parent.mkdir(parents=True)
+        other.write_bytes(raw)
+        refs = [
+            "fake.png",
+            ".hidden.png",
+            str(outside),
+            "../other.png",
+            "alias.png",
+            "link.png",
+            "linked/good.png",
+            "https://example.com/good.png",
+            str(other),
+        ]
+        self.fake.history[self.tid] = [
+            "Вы · good.png",
+            "Codex · " + "\n".join(refs),
+            "Codex · good.png",
+            ("Вы · Test\n[Изображение]", [str(folder / "good.png")], "turn2"),
+            f"Codex · Preview: {folder / 'good.png'}.",
+        ]
+        user, ignored, shared, desktop, inline = (await self.lib.history(self.tid))["messages"]
+        self.assertNotIn("images", user)
+        self.assertNotIn("images", ignored)
+        self.assertEqual(shared["images"][0]["name"], "good.png")
+        self.assertEqual(desktop["images"], shared["images"])
+        self.assertEqual(desktop["text"], "Test")
+        self.assertEqual(inline["images"], shared["images"])
+        self.assertEqual(inline["text"], "Preview: good.png.")
 
     async def test_old_empty_page_and_cursor_scope(self):
         self.fake.history[self.tid] = []

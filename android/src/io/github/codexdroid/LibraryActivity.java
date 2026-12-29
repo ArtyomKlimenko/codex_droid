@@ -37,7 +37,15 @@ abstract class LibraryActivity extends Ui {
   private boolean loadingHome, pageError, tooLarge;
   private String displayed = "";
   private JSONObject baseHome;
-  private TextView moreChats;
+  private String bridgeVersion = "";
+  private TextView moreChats, limitsLabel, limitsValue;
+  private TextView bridgeNote;
+  private LinearLayout limitsPanel;
+  private Dialog limitsDialog;
+  private JSONObject usage;
+  private String limitsError = "";
+  private long nextLimits;
+  private boolean checkingLimits;
   private final Runnable searchLater = () -> refresh(false);
   private final Runnable foregroundPoll =
       () -> {
@@ -62,6 +70,7 @@ abstract class LibraryActivity extends Ui {
           if (app.active != LibraryActivity.this || !authorized) return;
           long time = SystemClock.elapsedRealtime();
           if (page == THREAD) chatTick();
+          if (page == RECENT && online && !demoSession && time >= nextLimits) readLimits();
           if (page == TASKS && !taskTimes.isEmpty()) refreshTaskTimes();
           if (!app.watching
               && (time - checkedJobs
@@ -140,6 +149,10 @@ abstract class LibraryActivity extends Ui {
     folderList = taskList = nav = onlineBar = null;
     taskTimes.clear();
     updatePrompt = connectionText = badge = shareNote = resultLabel = null;
+    limitsLabel = limitsValue = null;
+    bridgeNote = null;
+    limitsPanel = null;
+    limitsDialog = null;
     recentList = null;
     rows = null;
     search = null;
@@ -572,6 +585,10 @@ abstract class LibraryActivity extends Ui {
 
   void disconnected() {
     authorized = false;
+    checkingLimits = false;
+    nextLimits = 0;
+    limitsError = "";
+    usage = null;
     syncing = false;
     pendingHome++;
     timer.removeCallbacks(searchLater);
@@ -613,6 +630,15 @@ abstract class LibraryActivity extends Ui {
   void setIndex(JSONObject data) {
     chats.load(data);
     folders.clear();
+    String version = value(data, "bridgeVersion");
+    if (!bridgeVersion.equals(version)) {
+      // The PC can be upgraded without closing the phone app. Its limits
+      // response now includes a structured summary, so drop the old text.
+      bridgeVersion = version;
+      usage = null;
+      limitsError = "";
+      nextLimits = 0;
+    }
     release = data.optJSONObject("update");
     showUpdate();
     JSONArray a = array(data, "folders");
@@ -639,7 +665,9 @@ abstract class LibraryActivity extends Ui {
       pendingHome++;
       loadingHome = pageError = false;
       if (selection().isEmpty() && !displayed.isEmpty() && baseHome != null) {
-        setIndex(baseHome);
+        // A filtered page still has the full, potentially newer project catalog.
+        // Restore only the unfiltered chats, keeping current project and update data.
+        chats.load(baseHome);
         displayed = "";
       }
       if (!selection().equals(displayed)) {
@@ -658,6 +686,7 @@ abstract class LibraryActivity extends Ui {
     String key = selection();
     String searchText = query.trim(), project = folder;
     boolean pinned = favoritesOnly, paging = chats.paged;
+    boolean refreshProjects = page == FOLDERS && project.isEmpty();
     loadingHome = true;
     pageError = tooLarge = false;
     if (force) {
@@ -667,7 +696,8 @@ abstract class LibraryActivity extends Ui {
     }
     app.request(
         () -> {
-          JSONObject args = obj("force", force, "checkUpdate", true, "pageSize", PAGE_SIZE);
+          JSONObject args =
+              obj("force", force || refreshProjects, "checkUpdate", true, "pageSize", PAGE_SIZE);
           if (paging) {
             if (InputLimits.tooLong(searchText, 1000))
               throw new Api.Error(400, str(R.string.search_too_long));
@@ -695,6 +725,12 @@ abstract class LibraryActivity extends Ui {
           online = true;
           cached = true;
           connectionError = "";
+          if (page == FOLDERS && !folder.isEmpty() && !folders.containsKey(folder)) {
+            switchPage(FOLDERS);
+            hint(str(R.string.folder_removed));
+            return;
+          }
+          showBridgeNote();
           showConnection();
           redrawLists();
           showCount();
@@ -708,6 +744,7 @@ abstract class LibraryActivity extends Ui {
           connectionError = explain(e);
           tooLarge = e instanceof Api.Error && ((Api.Error) e).status == 413;
           online = tooLarge || e instanceof Api.Error && ((Api.Error) e).status == 400;
+          showBridgeNote();
           showConnection();
           if (force || !cached || tooLarge || online) issue(e);
           redrawLists();
@@ -804,7 +841,10 @@ abstract class LibraryActivity extends Ui {
         rows.notifyDataSetChanged();
       } else filter();
     }
-    if (DroidApp.count(next) < DroidApp.count(old)) refresh(true);
+    if (DroidApp.count(next) < DroidApp.count(old)) {
+      nextLimits = 0;
+      refresh(true);
+    }
   }
 
   void maybeOpen() {
@@ -896,6 +936,10 @@ abstract class LibraryActivity extends Ui {
     showConnection();
     if (tab != MORE && tab != TASKS) redrawLists();
     if (rows != null && chats.paged && !selection().equals(displayed)) filterChanged();
+    if (folderList != null
+        && !demoSession
+        && !loadingHome
+        && SystemClock.elapsedRealtime() - checkedHome > 5000) refresh(false);
     if (recentList != null && listStart > 0) recentList.setSelectionFromTop(listStart, listOffset);
   }
 
@@ -996,6 +1040,17 @@ abstract class LibraryActivity extends Ui {
       updatePrompt =
           inset(add(body, pill("", MINT, GREEN, updates::offer), MATCH, WRAP), 14, 0, 14, 7);
       showUpdate();
+      LinearLayout strip = inset(add(body, row(), MATCH, WRAP), 14, 0, 14, 5);
+      strip.setMinimumHeight(dp(48));
+      pad(strip, 12, 6, 9, 6);
+      touch(strip, PANEL, 15, this::limits);
+      limitsLabel = add(strip, text("", 13, SUB, true), WRAP, WRAP);
+      space(strip, 8);
+      limitsValue = add(strip, limit(text("", 13, MINT, true), 2), 0, WRAP, 1);
+      limitsValue.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+      space(strip, 5);
+      add(strip, symbol("next", SUB, 16), 16, 20);
+      showLimits();
     }
     LinearLayout tools = inset(add(body, row(), MATCH, 48), 14, 3, 14, 7);
     tools.setBackground(bg(INPUT, 15));
@@ -1296,6 +1351,10 @@ abstract class LibraryActivity extends Ui {
   void buildFolders() {
     LinearLayout p = folderList;
     p.removeAllViews();
+    if (!demoSession && cached && online && bridgeVersion.isEmpty()) {
+      TextView note = description(p, str(R.string.older_bridge));
+      note.setTextColor(AMBER);
+    }
     if (folders.isEmpty()) {
       empty(
           p,
@@ -1320,7 +1379,7 @@ abstract class LibraryActivity extends Ui {
       space(r, 12);
       add(r, text(value(f, "title"), 16, TEXT, true), 0, WRAP, 1);
       space(r, 5);
-      add(r, text("" + chats.count(fid), 14, SUB, false), WRAP, WRAP);
+      add(r, text("" + f.optInt("count", chats.count(fid)), 14, SUB, false), WRAP, WRAP);
       space(r, 8);
       add(r, symbol("next", FAINT, 16), 21, 22);
       touch(
@@ -1490,6 +1549,17 @@ abstract class LibraryActivity extends Ui {
             primary(w, str(R.string.reply_to_codex), () -> showQuestion(j));
           if (j.optBoolean("recoverable") && "failed".equals(value(j, "state")))
             primary(w, str(R.string.restore_draft), () -> restoreDraft(j));
+          if ("desktop_idle".equals(value(j, "reason")))
+            option(
+                w,
+                "chat",
+                MINT,
+                str(R.string.continue_in_copy),
+                str(R.string.copy_draft_hint),
+                () -> {
+                  closeSheet();
+                  run("fork", obj("id", id), this::restoreDraft);
+                });
           savedContinuation(d, w, j);
           if (page != THREAD && !value(j, "chat").isEmpty()) {
             space(w, 5);
@@ -1607,6 +1677,15 @@ abstract class LibraryActivity extends Ui {
         app.prefs.getInt("orientation", ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED));
   }
 
+  private void showBridgeNote() {
+    if (bridgeNote == null) return;
+    boolean legacy = bridgeVersion.isEmpty();
+    bridgeNote.setVisibility(cached && online ? View.VISIBLE : View.GONE);
+    bridgeNote.setTextColor(legacy ? AMBER : SUB);
+    bridgeNote.setText(
+        legacy ? str(R.string.older_bridge) : getString(R.string.bridge_version, bridgeVersion));
+  }
+
   void more() {
     bar(body, str(R.string.more), false, null);
     LinearLayout p = scroll(body);
@@ -1623,6 +1702,8 @@ abstract class LibraryActivity extends Ui {
     status(titles);
     action(head, "refresh", str(R.string.refresh), SUB, () -> refresh(true));
     if (app.api.demo == null) {
+      bridgeNote = description(link, "");
+      showBridgeNote();
       line(link, 60);
       option(
           link,
@@ -1715,6 +1796,29 @@ abstract class LibraryActivity extends Ui {
               () -> network(false, Wire.NORMAL));
         });
     line(settings, 60);
+    boolean autoImages = app.prefs.getBoolean("autoImages", false);
+    option(
+        settings,
+        "image",
+        BLUE,
+        str(R.string.chat_images),
+        str(autoImages ? R.string.images_always : R.string.images_on_tap),
+        () -> {
+          LinearLayout w = sheet(str(R.string.chat_images));
+          choice(
+              w,
+              str(R.string.images_on_tap),
+              str(R.string.images_on_tap_hint),
+              !autoImages,
+              () -> pref("autoImages", false));
+          choice(
+              w,
+              str(R.string.images_always),
+              str(R.string.images_always_hint),
+              autoImages,
+              () -> pref("autoImages", true));
+        });
+    line(settings, 60);
     int sz = app.prefs.getInt("size", 16);
     option(
         settings,
@@ -1767,7 +1871,7 @@ abstract class LibraryActivity extends Ui {
         "refresh",
         MINT,
         str(R.string.check_for_updates),
-        "Codex Droid  " + installedVersion(),
+        getString(R.string.phone_version, installedVersion()),
         updates::check);
     line(settings, 60);
     option(settings, "alert", BLUE, str(R.string.report_a_bug), "", this::reportBug);
@@ -1865,40 +1969,95 @@ abstract class LibraryActivity extends Ui {
     }
   }
 
-  void limits() {
-    LinearLayout p = sheet(str(R.string.codex_limits));
-    Dialog d = sheet;
-    TextView wait = description(p, str(R.string.checking_subscription));
+  // Keep account data in this paired session only. A slow usage read never delays home.
+  private void readLimits() {
+    if (checkingLimits || !authorized || demoSession) return;
+    checkingLimits = true;
+    limitsError = "";
+    showLimits();
+    String version = bridgeVersion;
     app.request(
         () -> app.api.call("limits", obj()),
-        data -> {
-          if (sheet != d || !alive()) return;
-          p.removeAllViews();
-          for (String s : value(data, "text").split("\n")) {
-            if (s.isEmpty()) continue;
-            java.util.regex.Matcher m =
-                java.util.regex.Pattern.compile("(\\d{1,3})(?:[.,]\\d+)?%").matcher(s);
-            if (m.find()) {
-              int n = Math.min(100, Integer.parseInt(m.group(1)));
-              LinearLayout c = add(p, col(), MATCH, WRAP);
-              pad(c, 10, 9, 10, 16);
-              label(c, s, 15, TEXT, true);
-              space(c, 10);
-              LinearLayout track = add(c, row(), MATCH, 8);
-              track.setBackground(bg(EDGE, 5));
-              if (n > 0) {
-                View v = add(track, new View(this), 0, MATCH, n);
-                v.setBackground(bg(n > 20 ? MINT : AMBER, 5));
-              }
-              if (n < 100) add(track, new Space(this), 0, 0, 100 - n);
-            } else description(p, s);
+        data -> finishLimits(version, data, ""),
+        e -> finishLimits(version, null, explain(e)));
+  }
+
+  private void finishLimits(String version, JSONObject data, String error) {
+    if (!alive()) return;
+    checkingLimits = false;
+    if (!version.equals(bridgeVersion)) {
+      if (page == RECENT || (sheet != null && sheet == limitsDialog)) readLimits();
+      return;
+    }
+    usage = data;
+    limitsError = error;
+    nextLimits = SystemClock.elapsedRealtime() + (data == null ? 60000 : 180000);
+    showLimits();
+  }
+
+  void limits() {
+    limitsPanel = sheet(str(R.string.codex_limits));
+    limitsDialog = sheet;
+    if (demoSession) {
+      description(limitsPanel, str(R.string.demo_limits));
+      return;
+    }
+    if (!checkingLimits && (usage == null || SystemClock.elapsedRealtime() >= nextLimits))
+      readLimits();
+    else showLimits();
+  }
+
+  private void showLimits() {
+    if (limitsValue != null) {
+      String summary = value(usage, "summary");
+      if (usage != null && !usage.has("summary"))
+        summary = UsageSummary.legacy(value(usage, "text"));
+      boolean blocked = usage != null && usage.optBoolean("blocked");
+      boolean available = !summary.isEmpty() && !blocked;
+      limitsLabel.setText(str(available ? R.string.limits_remaining : R.string.codex_limits));
+      limitsValue.setTextColor(blocked ? AMBER : available ? MINT : SUB);
+      limitsValue.setText(
+          blocked
+              ? str(R.string.limits_blocked)
+              : available
+                  ? summary
+                  : checkingLimits
+                      ? str(R.string.loading)
+                      : !limitsError.isEmpty()
+                          ? str(R.string.limits_retry)
+                          : str(R.string.limits_details));
+    }
+    LinearLayout p = limitsPanel;
+    if (p == null || sheet != limitsDialog || demoSession) return;
+    p.removeAllViews();
+    if (checkingLimits) {
+      description(p, str(R.string.checking_subscription));
+      return;
+    }
+    if (usage == null) description(p, limitsError);
+    else {
+      for (String s : value(usage, "text").split("\n")) {
+        if (s.isEmpty()) continue;
+        java.util.regex.Matcher m =
+            java.util.regex.Pattern.compile("(\\d{1,3})(?:[.,]\\d+)?%").matcher(s);
+        if (m.find()) {
+          int n = Math.min(100, Integer.parseInt(m.group(1)));
+          LinearLayout c = add(p, col(), MATCH, WRAP);
+          pad(c, 10, 9, 10, 16);
+          label(c, s, 15, TEXT, true);
+          space(c, 10);
+          LinearLayout track = add(c, row(), MATCH, 8);
+          track.setBackground(bg(EDGE, 5));
+          if (n > 0) {
+            View v = add(track, new View(this), 0, MATCH, n);
+            v.setBackground(bg(n > 20 ? MINT : AMBER, 5));
           }
-          space(p, 10);
-          add(p, pill(str(R.string.refresh), MINT, GREEN, this::limits), MATCH, WRAP);
-        },
-        e -> {
-          if (sheet == d) wait.setText(explain(e));
-        });
+          if (n < 100) add(track, new Space(this), 0, 0, 100 - n);
+        } else description(p, s);
+      }
+    }
+    space(p, 10);
+    add(p, pill(str(R.string.refresh), MINT, GREEN, this::readLimits), MATCH, WRAP);
   }
 
   void showUpdate() {

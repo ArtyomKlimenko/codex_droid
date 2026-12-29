@@ -119,6 +119,11 @@ final class Ink extends View {
       case "next":
         line(c, 9, 5, 16, 12, 9, 19);
         break;
+      case "download":
+        line(c, 12, 3, 12, 15);
+        line(c, 7, 10, 12, 15, 17, 10);
+        line(c, 4, 16, 4, 20, 20, 20, 20, 16);
+        break;
       case "down":
         line(c, 6, 9, 12, 15, 18, 9);
         break;

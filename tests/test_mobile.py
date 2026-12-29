@@ -22,6 +22,7 @@ class MobileState(unittest.TestCase):
                 "HistoryState.java",
                 "InputLimits.java",
                 "WatchPolicy.java",
+                "UsageSummary.java",
             )
         ]
         files.append(source / "TransferPolicy.java")

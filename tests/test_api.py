@@ -15,6 +15,7 @@ from zipfile import ZipFile
 
 from aiohttp.test_utils import TestClient, TestServer
 
+from codex_droid import __version__
 from codex_droid.pairing import ATTEMPTS, LIFETIME, Pairing
 from tests.fixture import make
 
@@ -118,6 +119,8 @@ class DroidApi(unittest.IsolatedAsyncioTestCase):
         for op in (
             "home",
             "sync",
+            "limits",
+            "fork",
             "job",
             "thread",
             "upload",
@@ -189,9 +192,41 @@ class DroidApi(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.post("preview", params))["jpeg"], "preview")
             self.assertFalse(render.call_args.args[1])
 
+    async def test_project_picture_preview_and_original_are_bound_to_chat_and_version(self):
+        tid = "mobile0"
+        project = Path(self.fake.records[tid]["cwd"])
+        image = project / "результат с пробелами.png"
+        raw = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        image.write_bytes(raw)
+        self.fake.history[tid] = [f"Codex · Готово\n![Карта]({quote(str(image))})\n`{image}`"]
+        row = (await self.post("thread", dict(chat=tid)))["messages"][0]
+        self.assertEqual(row["text"], "Готово\nКарта")
+        self.assertNotIn(str(self.root), json.dumps(row))
+        (photo,) = row["images"]
+        self.assertEqual(photo["name"], image.name)
+        self.assertEqual(photo["size"], len(raw))
+        args = dict(chat=tid, photo=True, file=photo["id"])
+        expected = hashlib.sha256(f"{tid}\0{photo['name']}\0".encode() + raw).hexdigest()[:32]
+        self.assertEqual(photo["id"], expected)
+        preview = await self.post("preview", args)
+        self.assertTrue(base64.b64decode(preview["jpeg"]).startswith(b"\xff\xd8"))
+        async with self.app.post("/v1/download", headers=self.headers, json=args) as res:
+            self.assertEqual(await res.read(), raw)
+        await self.post("download", {**args, "chat": "mobile1"}, 400)
+        await self.post("download", {**args, "photo": False}, 400)
+        await self.post("preview", {**args, "file": str(image)}, 400)
+        image.write_bytes(raw + b"edited")
+        await self.post("download", args, 400)
+        await self.post("preview", args, 400)
+        newer = (await self.post("thread", dict(chat=tid, force=True)))["messages"][0]["images"][0]
+        self.assertNotEqual(newer["id"], photo["id"])
+
     async def test_browse_and_resume(self):
         await self.post("thread", dict(chat="unknown"), 404)
         h = await self.post("home")
+        self.assertEqual(h["bridgeVersion"], __version__)
         self.assertEqual(len(h["folders"]), 6)
         self.assertEqual(len(h["chats"]), 206)
         first = await self.post("thread", dict(chat="mobile0"))
@@ -201,7 +236,10 @@ class DroidApi(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(len(item["text"]) <= 4800 for item in earlier["messages"]))
         self.assertFalse(earlier["older"])
         await self.post("thread", dict(chat="mobile1", cursor=first["older"]), 409)
-        self.assertTrue((await self.post("limits"))["text"])
+        usage = await self.post("limits")
+        self.assertTrue(usage["text"])
+        self.assertIn("82%", usage["summary"])
+        self.assertFalse(usage["blocked"])
         self.assertGreater((await self.post("version"))["code"], 0)
 
     async def test_validation(self):

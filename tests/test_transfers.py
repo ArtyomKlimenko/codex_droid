@@ -83,6 +83,25 @@ class MobileTransfers(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved.id, hashlib.sha256(("mobile0\0Файл.bin\0").encode() + raw).hexdigest()[:32])
         await self.post("download", dict(chat="mobile0", file=saved.id, offset=3), 400)
 
+    async def test_mobile_image_download_matches_android_name_and_content_digest(self):
+        tid = "mobile0"
+        project = Path(self.s.lib.adapter.records[tid]["cwd"])
+        name = "Карта sk-" + "a" * 27 + ".png"
+        raw = b"\x89PNG\r\n\x1a\n" + secrets.token_bytes(BLOCK * 3)
+        (project / name).write_bytes(raw)
+        self.s.lib.adapter.history[tid] = [f"Codex · ![Карта]({name})"]
+        row = (await self.call("thread", dict(chat=tid)))["messages"][0]
+        (photo,) = row["images"]
+        self.assertEqual(photo["name"], "Карта [redacted].png")
+        sha = hashlib.sha256(f"{tid}\0{photo['name']}\0".encode())
+        for pos in range(0, photo["size"], BLOCK):
+            args = dict(chat=tid, file=photo["id"], photo=True, offset=pos)
+            headers, part = await self.post("download", args)
+            self.assertEqual(int(headers[TOTAL]), len(raw))
+            self.assertEqual(part, raw[pos : pos + BLOCK])
+            sha.update(part)
+        self.assertEqual(sha.hexdigest()[:32], photo["id"])
+
     async def test_negotiate_blocks_and_replay_one_range(self):
         raw = secrets.token_bytes(6 * 1024**2)
         name = "six.bin"

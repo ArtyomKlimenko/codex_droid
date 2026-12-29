@@ -80,8 +80,8 @@ class Fake:
         self.received = []
         self.steers = []
 
-    async def list_chats(self, details=True):
-        return [r.copy() for r in self.records.values()]
+    async def list_library(self):
+        return [r.copy() for r in self.records.values()], []
 
     async def model_options(self, *args, **kw):
         return dict(model=self.models[0]["model"], current="xhigh", models=self.models)
@@ -92,7 +92,11 @@ class Fake:
         return self.history[tid].copy(), "old" if tid.startswith("mobile") else None
 
     async def usage(self):
-        return "5 часов · осталось 82%, обновление 28.12 03:15 UTC\nНеделя · осталось 43%, обновление 01.01 00:00 UTC"
+        return dict(
+            text="5 ч · осталось 82%, обновление 28.12 03:15 UTC\n7 дн. · осталось 43%, обновление 01.01 00:00 UTC",
+            summary="5 ч  82%  ·  7 дн.  43%",
+            blocked=False,
+        )
 
     async def run(self, tid, text, event, context, model=None, effort=None, images=(), observer=None, **kw):
         self.count += 1
