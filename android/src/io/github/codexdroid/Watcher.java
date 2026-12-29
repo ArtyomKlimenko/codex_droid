@@ -15,6 +15,9 @@ public final class Watcher extends Service {
       COMPLETE = "results",
       LOW = "quiet";
   private static final int NOTICE = 8;
+  static final int PAUSE_NOTICE = 10;
+  private int auth;
+  private final Object retry = new Object();
   private final ExecutorService reader = Executors.newSingleThreadExecutor();
   private volatile boolean closed = false;
   private DroidApp app;
@@ -43,28 +46,30 @@ public final class Watcher extends Service {
             LOW, str(R.string.silent_notifications), NotificationManager.IMPORTANCE_LOW));
   }
 
-  private Notification.Builder note(
-      String channel, String title, String description, String jobId) {
+  private static PendingIntent openTask(Context context, String jobId) {
     Intent open =
-        new Intent(this, MainActivity.class)
+        new Intent(context, MainActivity.class)
             .setAction("io.github.codexdroid.JOB." + jobId)
             .putExtra("job", jobId)
             .addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK
                     | Intent.FLAG_ACTIVITY_CLEAR_TOP
                     | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-    PendingIntent tap =
-        PendingIntent.getActivity(
-            this,
-            jobId.hashCode(),
-            open,
-            PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-    return new Notification.Builder(this, channel)
+    return PendingIntent.getActivity(
+        context,
+        jobId.hashCode(),
+        open,
+        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+  }
+
+  private static Notification.Builder note(
+      Context context, String channel, String title, String description, String jobId) {
+    return new Notification.Builder(context, channel)
         .setSmallIcon(R.drawable.notice)
         .setContentTitle(title)
         .setContentText(description)
         .setColor(0xff79e5be)
-        .setContentIntent(tap)
+        .setContentIntent(openTask(context, jobId))
         .setVisibility(Notification.VISIBILITY_PRIVATE)
         .setShowWhen(true);
   }
@@ -90,7 +95,8 @@ public final class Watcher extends Service {
       detail = asks > 0 ? str(R.string.question_count_prefix) + asks : str(R.string.view_tasks);
     }
     if (offline) detail = str(R.string.connection_lost_waiting_for_the);
-    Notification.Builder b = note(WORK, title, detail, key).setOngoing(true).setOnlyAlertOnce(true);
+    Notification.Builder b =
+        note(this, WORK, title, detail, key).setOngoing(true).setOnlyAlertOnce(true);
     if (n == 1 && start > 0)
       b.setWhen(System.currentTimeMillis() - 1000 * Math.max(0, app.now() - start))
           .setUsesChronometer(true);
@@ -98,14 +104,14 @@ public final class Watcher extends Service {
   }
 
   private void updateNotice(JSONObject data) {
-    if (closed) return;
+    if (!valid()) return;
     manager.notify(NOTICE, work(data, false));
     lastUpdate = SystemClock.elapsedRealtime();
     lastCount = DroidApp.count(data);
   }
 
   private void publish(JSONObject next) {
-    if (closed) return;
+    if (!valid()) return;
     int n = DroidApp.count(next);
     JSONArray list = array(next, "jobs");
     String questionKey = "";
@@ -123,6 +129,13 @@ public final class Watcher extends Service {
       }
     }
     lastQuestion = questionKey;
+    app.update(next);
+    if (n == 0 && app.submitting == 0) stopSelf();
+  }
+
+  static void notifications(DroidApp app, JSONObject next) {
+    NotificationManager manager = app.getSystemService(NotificationManager.class);
+    JSONArray list = array(next, "jobs");
     String mode = app.prefs.getString("alerts", "all");
     for (int i = 0; i < list.length(); i++) {
       JSONObject job = list.optJSONObject(i);
@@ -159,25 +172,77 @@ public final class Watcher extends Service {
                   : str(R.string.task_finished));
       String channel = mode.equals("quiet") ? LOW : (asks ? ALERT : COMPLETE);
       Notification.Builder note =
-          note(channel, label, job.optString("title"), key)
+          note(app, channel, label, job.optString("title"), key)
               .setAutoCancel(true)
               .setCategory(asks ? Notification.CATEGORY_MESSAGE : Notification.CATEGORY_STATUS);
-      manager.notify(id, note.build());
+      try {
+        manager.notify(id, note.build());
+      } catch (SecurityException ignored) {
+      }
     }
-    app.update(next);
-    if (n == 0 && app.submitting == 0) stopSelf();
+  }
+
+  static void paused(DroidApp app, boolean reachable) {
+    NotificationManager manager = app.getSystemService(NotificationManager.class);
+    if (!manager.areNotificationsEnabled() || "off".equals(app.prefs.getString("alerts", "all")))
+      return;
+    String text = str(reachable ? R.string.watch_available : R.string.watch_pause_details);
+    Notification.Builder notice =
+        note(app, WORK, str(R.string.watch_paused), text, "")
+            .setStyle(new Notification.BigTextStyle().bigText(text))
+            .setOnlyAlertOnce(true)
+            .addAction(
+                new Notification.Action.Builder(null, str(R.string.resume_watch), openTask(app, ""))
+                    .build());
+    try {
+      manager.notify(PAUSE_NOTICE, notice.build());
+    } catch (SecurityException ignored) {
+    }
+  }
+
+  private boolean valid() {
+    return !closed && auth == app.authGeneration && !app.api.token.isEmpty();
+  }
+
+  void wake() {
+    synchronized (retry) {
+      retry.notifyAll();
+    }
+  }
+
+  private void pauseWatch() {
+    if (!valid()) return;
+    app.pauseWatch();
+    paused(app, false);
+    stopSelf();
   }
 
   @Override
   public void onCreate() {
     super.onCreate();
     app = (DroidApp) getApplication();
+    auth = app.authGeneration;
     manager = getSystemService(NotificationManager.class);
   }
 
   @Override
   public int onStartCommand(Intent intent, int flags, int startId) {
-    startForeground(NOTICE, work(app.snapshot, false));
+    try {
+      startForeground(NOTICE, work(app.snapshot, false));
+    } catch (IllegalStateException | SecurityException denied) {
+      stopSelf();
+      if (valid()) {
+        app.pauseWatch();
+        if (app.active != null) app.active.pollFallback();
+        else paused(app, false);
+      }
+      return START_NOT_STICKY;
+    }
+    if (!valid()) {
+      stopSelf();
+      return START_NOT_STICKY;
+    }
+    app.watcher = this;
     app.watching = true;
     if (!started) {
       started = true;
@@ -188,44 +253,59 @@ public final class Watcher extends Service {
 
   private void loop() {
     String since = "";
-    int failures = 0;
-    while (!closed && !Thread.currentThread().isInterrupted()) {
+    WatchPolicy policy = new WatchPolicy();
+    int observed = app.api.routeVersion;
+    while (valid() && !Thread.currentThread().isInterrupted()) {
+      final int route = app.api.routeVersion;
+      if (route != observed) {
+        observed = route;
+        since = "";
+        policy.success();
+      }
       try {
         JSONObject out = app.api.call("sync", obj("since", since, "wait", app.submitting == 0));
-        if (closed) break;
-        failures = 0;
+        if (!valid()) break;
+        if (route != app.api.routeVersion) continue;
+        policy.success();
         String v = out.optString("version");
-        if (!v.equals(since) || DroidApp.count(out) == 0) app.ui.post(() -> publish(out));
+        if (!v.equals(since) || DroidApp.count(out) == 0)
+          app.ui.post(
+              () -> {
+                if (route == app.api.routeVersion) publish(out);
+              });
         since = v;
         if (app.submitting != 0 || DroidApp.count(out) == 0) Thread.sleep(600);
         else Thread.sleep(240);
       } catch (InterruptedException ignored) {
         break;
       } catch (Exception e) {
-        if (closed) break;
+        if (!valid()) break;
+        if (route != app.api.routeVersion) continue;
         if (e instanceof Api.Error && ((Api.Error) e).status == 401) {
           app.ui.post(
               () -> {
-                if (!closed) app.disconnect();
+                if (valid() && route == app.api.routeVersion) app.disconnect();
               });
           break;
         }
         since = "";
-        failures++;
-        if (failures == 2)
+        long delay = policy.failure();
+        if (policy.showOffline())
           app.ui.post(
               () -> {
-                if (!closed) {
+                if (valid()) {
                   if (refreshNotice != null) app.ui.removeCallbacks(refreshNotice);
                   manager.notify(NOTICE, work(app.snapshot, true));
                 }
               });
-        if (failures >= 28) {
-          app.ui.post(this::stopSelf);
+        if (delay < 0) {
+          app.ui.post(this::pauseWatch);
           break;
         }
         try {
-          Thread.sleep(Math.min(failures * 3500L, 30000));
+          synchronized (retry) {
+            retry.wait(delay);
+          }
         } catch (InterruptedException x) {
           break;
         }
@@ -237,7 +317,10 @@ public final class Watcher extends Service {
   public void onDestroy() {
     closed = true;
     if (refreshNotice != null) app.ui.removeCallbacks(refreshNotice);
-    app.watching = false;
+    if (app.watcher == this) {
+      app.watching = false;
+      app.watcher = null;
+    }
     reader.shutdownNow();
     stopForeground(true);
     super.onDestroy();

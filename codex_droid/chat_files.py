@@ -89,14 +89,19 @@ def _local_document(target):
     return path if path.suffix.lower() in {".docx", ".pdf"} else None
 
 
-def display_attachments(text):
+def display_attachments(text, names=None):
+    def reference(name):
+        if names is not None and name not in names and len(names) < 100:
+            names.append(name)
+        return tr("Файл · ", "File · ") + name
+
     def label(match):
         path = _local_document(match[1] or match[2])
-        return tr("Файл · ", "File · ") + path.name if path else match[0]
+        return reference(path.name) if path else match[0]
 
-    text = re.sub(r"^## ([^/\n]+): /[^\n]+$", tr(r"Файл · \1", "File · \\1"), text, flags=re.M)
-    text = FILE_MARKER.sub(lambda match: tr("Файл · ", "File · ") + Path(match[1]).name, text)
-    text = _CITATION.sub(lambda match: tr("Файл · ", "File · ") + Path(match[1]).name, text)
+    text = re.sub(r"^## ([^/\n]+): /[^\n]+$", lambda match: reference(match[1]), text, flags=re.M)
+    text = FILE_MARKER.sub(lambda match: reference(Path(match[1]).name), text)
+    text = _CITATION.sub(lambda match: reference(Path(match[1]).name), text)
     return _MARKDOWN_LINK.sub(label, text)
 
 
@@ -189,10 +194,30 @@ class ChatFiles:
             raise ValueError(tr("Файл недоступен.", "File unavailable."))
         return File(file_id, paths[0].name)
 
+    def scan(self):
+        """Validate each entry independently, even if a file disappears during the scan."""
+        entries = []
+        unavailable = 0
+        try:
+            for path in self.directory.iterdir():
+                if not FILE_ID.fullmatch(path.name):
+                    continue
+                try:
+                    doc = self._entry(path.name)
+                    _validate_name(doc.name)
+                    info = (path / doc.name).lstat()
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > MAX_FILE:
+                        raise ValueError()
+                    entries.append((doc, info.st_size, path.lstat().st_mtime_ns))
+                except (ValueError, OSError):
+                    unavailable += 1
+        except OSError:
+            unavailable += 1
+        entries.sort(key=lambda item: item[2], reverse=True)
+        return entries, unavailable
+
     def list(self):
-        folders = [p for p in self.directory.iterdir() if FILE_ID.fullmatch(p.name)]
-        folders.sort(key=lambda p: p.lstat().st_mtime_ns, reverse=True)
-        return [self._entry(p.name) for p in folders]
+        return [doc for doc, _, _ in self.scan()[0]]
 
     @contextlib.contextmanager
     def open(self, file_id):

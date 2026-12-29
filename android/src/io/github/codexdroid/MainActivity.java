@@ -25,10 +25,10 @@ import java.util.*;
 import org.json.*;
 
 public final class MainActivity extends LibraryActivity {
-  private static final int PICK = 20, SAVE = 21, AUDIO = 22;
+  private static final int PICK = 20, AUDIO = 22;
   final ArrayList<Uri> sharedUris = new ArrayList<>();
   String sharedText = "";
-  JSONObject pendingSave;
+  FileExport pendingSave;
   Draft picking;
   String tid = "",
       fid = "",
@@ -41,15 +41,11 @@ public final class MainActivity extends LibraryActivity {
       nativeModel = "",
       nativeEffort = "";
   String provisional = "", currentTitle = "";
-  int loading = 0;
-  boolean fetching,
-      loadingModels,
-      wantModels,
-      wantEffort,
-      remoteChecking,
-      answered,
-      modeChosen,
-      compact;
+  String pendingJob = "", pendingTurn = "";
+  HistoryState threadState = new HistoryState();
+  TextView historyNotice;
+  ViewTreeObserver.OnGlobalLayoutListener fitComposer;
+  boolean loadingModels, wantModels, wantEffort, remoteChecking, answered, modeChosen, compact;
   String mode = "";
   long checkedLive;
   JSONObject settings, localJob, external;
@@ -78,9 +74,12 @@ public final class MainActivity extends LibraryActivity {
   Draft draft;
   Dialog questionDialog;
   final Map<String, Draft> drafts = new HashMap<>();
+  final Set<String> checkedDrafts = new HashSet<>();
+  JSONObject restoring;
 
   static final class Draft {
     String tag, text = "", retry = "", signature = "", error = "";
+    JSONObject submitted;
     String model = "", effort = "", mode = "";
     boolean override;
     int transfers;
@@ -94,28 +93,60 @@ public final class MainActivity extends LibraryActivity {
 
   void saveDraft(Draft d) {
     if (!d.loaded) return;
-    String packed =
-        d.text.isEmpty() && d.files.isEmpty() && !d.override
-            ? ""
-            : obj(
-                    "text",
-                    d.text,
-                    "files",
-                    new JSONArray(d.files),
-                    "retry",
-                    d.retry,
-                    "signature",
-                    d.signature,
-                    "override",
-                    d.override,
-                    "model",
-                    d.model,
-                    "effort",
-                    d.effort,
-                    "mode",
-                    d.mode)
-                .toString();
-    app.cache(d.tag, packed);
+    app.cache(d.tag, packDraft(d));
+  }
+
+  String packDraft(Draft d) {
+    return d.text.isEmpty() && d.files.isEmpty() && !d.override
+        ? ""
+        : obj(
+                "text",
+                d.text,
+                "files",
+                new JSONArray(d.files),
+                "retry",
+                d.retry,
+                "signature",
+                d.signature,
+                "submitted",
+                d.submitted,
+                "override",
+                d.override,
+                "model",
+                d.model,
+                "effort",
+                d.effort,
+                "mode",
+                d.mode)
+            .toString();
+  }
+
+  void accepted(Draft d, String id, String chat) {
+    String source = d.tag;
+    String target = DraftStore.accept(source, d.retry, id, chat);
+    d.retry = d.signature = d.error = "";
+    d.submitted = null;
+    if (source.equals(target)) {
+      saveDraft(d);
+      return;
+    }
+    String saved = packDraft(d);
+    drafts.remove(source, d);
+    d.tag = target;
+    drafts.putIfAbsent(target, d);
+    int auth = app.authGeneration;
+    app.disk.execute(
+        () -> {
+          if (auth != app.authGeneration || app.api.token.isEmpty()) return;
+          try {
+            DraftStore.transfer(app.api, id, source, target, saved);
+          } catch (Exception e) {
+            app.ui.post(
+                () -> {
+                  if (auth == app.authGeneration && alive()) hint(str(R.string.draft_not_saved));
+                });
+          }
+        });
   }
 
   final Runnable saveLater =
@@ -146,9 +177,14 @@ public final class MainActivity extends LibraryActivity {
           app.ui.post(
               () -> {
                 if (!here(g) || d != draft) return;
+                if (!tag.equals(d.tag)) {
+                  loadDraft(d.tag);
+                  return;
+                }
                 d.text = value(data, "text");
                 d.retry = value(data, "retry");
                 d.signature = value(data, "signature");
+                d.submitted = data.optJSONObject("submitted");
                 d.override = data.optBoolean("override");
                 d.mode = value(data, "mode");
                 d.model = value(data, "model");
@@ -162,6 +198,29 @@ public final class MainActivity extends LibraryActivity {
   }
 
   void applyDraft() {
+    if (restoring != null && jid.equals(value(restoring, "id"))) {
+      JSONObject failed = restoring;
+      restoring = null;
+      if (draft.submitting
+          || draft.transfers != 0
+          || !draft.text.isEmpty()
+          || !draft.files.isEmpty()
+          || draft.override) {
+        hint(str(R.string.draft_occupied));
+      } else {
+        draft.text = value(failed, "prompt");
+        draft.model = value(failed, "model");
+        draft.effort = value(failed, "effort");
+        draft.mode = value(failed, "mode");
+        draft.override = true;
+        draft.retry = draft.signature = "";
+        draft.submitted = null;
+        JSONArray files = array(failed, "recoverFiles");
+        for (int i = 0; i < files.length(); i++) draft.files.add(files.optJSONObject(i));
+        if (failed.optBoolean("expired")) draft.error = str(R.string.restore_expired);
+        saveDraft(draft);
+      }
+    }
     if (draft.override) {
       modeChosen = true;
       mode = draft.mode;
@@ -174,7 +233,70 @@ public final class MainActivity extends LibraryActivity {
     input.setSelection(input.length());
     renderFiles();
     renderControls();
-    if (hasShared()) confirmShare();
+    if (!confirmFromSync(draft) && hasShared() && !draft.submitting) confirmShare();
+  }
+
+  @Override
+  void restoreDraft(JSONObject job) {
+    closeSheet();
+    String chat = value(job, "chat"), folder = value(job, "folder");
+    JSONObject row = chats.byId.get(chat);
+    if (!chat.isEmpty() && row == null) row = obj("id", chat, "title", value(job, "title"));
+    restoring = job;
+    open(row, job, folder);
+  }
+
+  @Override
+  void reconcileDrafts(JSONObject snapshot) {
+    for (Draft pending : new ArrayList<>(drafts.values())) confirmFromSync(pending);
+    JSONArray jobs = array(snapshot, "jobs");
+    for (int i = 0; i < jobs.length(); i++) bindDraft(jobs.optJSONObject(i));
+  }
+
+  void bindDraft(JSONObject job) {
+    String id = value(job, "id"), chat = value(job, "chat");
+    if (id.isEmpty() || chat.isEmpty() || app.api.demo != null) return;
+    String source = "task." + id, target = "draft." + chat;
+    Draft waiting = drafts.get(source);
+    if (waiting != null && waiting.submitting) return;
+    if (waiting == null && !checkedDrafts.add(id)) return;
+    if (waiting != null) {
+      checkedDrafts.add(id);
+      saveDraft(waiting);
+      drafts.remove(source);
+      waiting.tag = target;
+      drafts.putIfAbsent(target, waiting);
+    }
+    int auth = app.authGeneration;
+    app.disk.execute(
+        () -> {
+          if (auth != app.authGeneration || app.api.token.isEmpty()) return;
+          try {
+            if (!DraftStore.migrate(app.api, id, chat)) return;
+            app.ui.post(
+                () -> {
+                  if (auth != app.authGeneration || !alive()) return;
+                  Draft d = drafts.get(target);
+                  if (d == null
+                      || !d.loaded
+                      || d.submitting
+                      || d.transfers != 0
+                      || !d.text.isEmpty()
+                      || !d.files.isEmpty()
+                      || d.override) return;
+                  drafts.remove(target);
+                  if (page == THREAD && draft == d) loadDraft(target);
+                });
+          } catch (Exception e) {
+            app.ui.post(
+                () -> {
+                  if (auth == app.authGeneration && alive()) {
+                    checkedDrafts.remove(id);
+                    hint(str(R.string.draft_not_saved));
+                  }
+                });
+          }
+        });
   }
 
   void rememberSelection() {
@@ -192,8 +314,10 @@ public final class MainActivity extends LibraryActivity {
   void disconnected() {
     super.disconnected();
     drafts.clear();
+    checkedDrafts.clear();
+    restoring = null;
     picking = null;
-    pendingSave = null;
+    if (pendingSave != null) pendingSave.cancel();
     thumbnails.evictAll();
     documents = new JSONArray();
     settings = localJob = external = null;
@@ -201,6 +325,9 @@ public final class MainActivity extends LibraryActivity {
 
   @Override
   void beforeLeave() {
+    if (fitComposer != null && body.getViewTreeObserver().isAlive())
+      body.getViewTreeObserver().removeOnGlobalLayoutListener(fitComposer);
+    fitComposer = null;
     timer.removeCallbacks(saveLater);
     if (draft != null) saveDraft(draft);
     cancelRecording(false);
@@ -248,8 +375,11 @@ public final class MainActivity extends LibraryActivity {
   }
 
   void addUri(ArrayList<Uri> uris, Uri uri) {
-    if (uri != null && "content".equals(uri.getScheme()) && uris.size() < 20 && !uris.contains(uri))
-      uris.add(uri);
+    // Keep one extra distinct URI so a multi-share can fail visibly instead of dropping a file.
+    if (uri != null
+        && "content".equals(uri.getScheme())
+        && uris.size() <= InputLimits.FILES
+        && !uris.contains(uri)) uris.add(uri);
   }
 
   @Override
@@ -265,7 +395,7 @@ public final class MainActivity extends LibraryActivity {
         }
         dropShared();
         CharSequence raw = in.getCharSequenceExtra(Intent.EXTRA_TEXT);
-        if (raw != null) sharedText = shortText(raw.toString(), 80000);
+        if (raw != null) sharedText = raw.toString();
         if (Intent.ACTION_SEND.equals(act))
           addUri(sharedUris, in.getParcelableExtra(Intent.EXTRA_STREAM));
         else {
@@ -276,8 +406,16 @@ public final class MainActivity extends LibraryActivity {
         if (clips != null)
           for (int i = 0; i < clips.getItemCount(); i++)
             addUri(sharedUris, clips.getItemAt(i).getUri());
-        if (authorized && hasShared()) switchPage(RECENT);
-        if (!hasShared()) hint(str(R.string.open_a_chat_and_use));
+        if (sharedUris.size() > InputLimits.FILES
+            || InputLimits.tooLong(sharedText, InputLimits.MESSAGE)) {
+          hint(
+              str(
+                  sharedUris.size() > InputLimits.FILES
+                      ? R.string.up_to_files_per_message
+                      : R.string.too_long_share));
+          dropShared();
+        } else if (authorized && hasShared()) switchPage(RECENT);
+        else if (!hasShared()) hint(str(R.string.open_a_chat_and_use));
       } else if (act != null && act.startsWith("io.github.codexdroid.JOB.")) {
         String job = in.getStringExtra("job");
         if (job != null && (job.isEmpty() || job.matches("[a-z0-9-]{16,64}"))) {
@@ -308,6 +446,19 @@ public final class MainActivity extends LibraryActivity {
         l,
         str(R.string.add),
         () -> {
+          if (draft == null || draft.submitting) return;
+          if (draft.files.size() + draft.transfers + sharedUris.size() > InputLimits.FILES) {
+            hint(str(R.string.up_to_files_per_message));
+            return;
+          }
+          if (!sharedText.isEmpty()
+              && InputLimits.length(sharedText)
+                      + InputLimits.length(draft.text)
+                      + (draft.text.isEmpty() ? 0 : 1)
+                  > InputLimits.MESSAGE) {
+            hint(str(R.string.too_long_share));
+            return;
+          }
           closeSheet();
           if (!sharedText.isEmpty()) appendText(sharedText);
           if (!sharedUris.isEmpty()) attach(new ArrayList<>(sharedUris), draft);
@@ -325,7 +476,7 @@ public final class MainActivity extends LibraryActivity {
               switchPage(RECENT);
             }),
         MATCH,
-        46);
+        WRAP);
   }
 
   @Override
@@ -333,20 +484,23 @@ public final class MainActivity extends LibraryActivity {
     tid = value(chat, "id");
     fid = target;
     jid = value(job, "id");
+    if (restoring != null && !jid.equals(value(restoring, "id"))) restoring = null;
+    reconcileDrafts(app.snapshot);
+    if (job != null) bindDraft(job);
     localJob = job;
     external = settings = null;
     older = lastQuestion = seenDone = provisional = "";
     nativeModel = value(chat, "model");
     nativeEffort = value(chat, "effort");
     model = effort = "";
-    fetching =
-        loadingModels =
-            wantModels = wantEffort = remoteChecking = answered = modeChosen = compact = false;
+    loadingModels =
+        wantModels = wantEffort = remoteChecking = answered = modeChosen = compact = false;
     checkedLive = 0;
     mode = value(job, "mode");
     documents = new JSONArray();
     messages.clear();
-    loading++;
+    threadState = new HistoryState();
+    pendingJob = pendingTurn = "";
     currentTitle =
         chat == null
             ? job == null ? str(R.string.new_chat) : value(job, "title")
@@ -363,6 +517,20 @@ public final class MainActivity extends LibraryActivity {
     action(top, "file", str(R.string.chat_files), SUB, this::showChatFiles);
     action(top, "more", str(R.string.chat_settings), TEXT, this::chatMenu);
     line(body, 0);
+    historyNotice = middle(add(body, text("", 13, AMBER, true), MATCH, WRAP));
+    historyNotice.setMinHeight(dp(48));
+    historyNotice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    pad(historyNotice, 12, 6, 12, 6);
+    touch(
+        historyNotice,
+        PANEL,
+        0,
+        () -> {
+          if (threadState.loading) return;
+          if (threadState.earlier && !threadState.expired && !older.isEmpty())
+            readHistory(older, false);
+          else readHistory("", true);
+        });
     FrameLayout center = add(body, new FrameLayout(this), MATCH, 0, 1);
     history = list();
     history.setStackFromBottom(true);
@@ -376,7 +544,8 @@ public final class MainActivity extends LibraryActivity {
         0,
         15,
         () -> {
-          if (!older.isEmpty()) readHistory(older, false);
+          if (threadState.expired) readHistory("", true);
+          else if (!older.isEmpty()) readHistory(older, false);
         });
     history.addHeaderView(earlier, null, false);
     feed = new MessageAdapter();
@@ -406,7 +575,7 @@ public final class MainActivity extends LibraryActivity {
     endButton.setElevation(dp(4));
     touch(endButton, RAISED, 22, this::toBottom);
     FrameLayout.LayoutParams floating =
-        new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.END | Gravity.BOTTOM);
+        new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.END | Gravity.BOTTOM);
     floating.setMargins(0, 0, dp(14), dp(10));
     center.addView(endButton, floating);
     endButton.setVisibility(View.GONE);
@@ -426,7 +595,7 @@ public final class MainActivity extends LibraryActivity {
     tracker = add(body, row(), MATCH, WRAP);
     pad(tracker, 11, 4, 8, 4);
     jobBox = add(tracker, row(), 0, WRAP, 1);
-    jobBox.setMinimumHeight(dp(47));
+    jobBox.setMinimumHeight(dp(48));
     pad(jobBox, 11, 7, 10, 7);
     jobAction = add(jobBox, text("●", 13, MINT, true), WRAP, WRAP);
     space(jobBox, 8);
@@ -447,6 +616,8 @@ public final class MainActivity extends LibraryActivity {
     helper = middle(label(body, "", 13, AMBER, false));
     pad(helper, 16, 5, 16, 7);
     helper.setVisibility(View.GONE);
+    helper.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    limit(helper, 2);
     composer = inset(add(body, col(), MATCH, WRAP), 10, 3, 10, 9);
     composer.setBackground(bg(INPUT, 22));
     pad(composer, 5, 2, 5, 5);
@@ -456,16 +627,17 @@ public final class MainActivity extends LibraryActivity {
     pad(attachRail, 4, 7, 4, 2);
     attachScroll.addView(attachRail);
     attachScroll.setVisibility(View.GONE);
-    modelRow = add(composer, row(), MATCH, 41);
-    pad(modelRow, 4, 3, 4, 0);
+    modelRow = add(composer, row(), MATCH, 50);
+    pad(modelRow, 2, 1, 2, 1);
     modelView = add(modelRow, limit(text("", 13, MINT, true), 1), 0, MATCH, 1);
-    pad(modelView, 10, 1, 7, 1);
+    pad(modelView, 7, 1, 4, 1);
     touch(modelView, 0, 14, () -> selector(false));
     modelView.setContentDescription(str(R.string.model));
-    planView = add(modelRow, middle(text(str(R.string.plan), 13, SUB, true)), WRAP, 33);
-    pad(planView, 11, 0, 11, 0);
-    effortView = add(modelRow, limit(text("", 13, SUB, true), 1), WRAP, MATCH);
-    pad(effortView, 12, 1, 10, 1);
+    planView = add(modelRow, middle(text(str(R.string.plan), 13, SUB, true)), WRAP, 48);
+    planView.setMinimumWidth(dp(48));
+    pad(planView, 9, 0, 9, 0);
+    effortView = add(modelRow, limit(middle(text("", 13, SUB, true)), 1), 0, MATCH, 1);
+    pad(effortView, 5, 1, 5, 1);
     touch(effortView, 0, 14, () -> selector(true));
     effortView.setContentDescription("Effort");
     LinearLayout field = add(composer, row(), MATCH, WRAP);
@@ -483,8 +655,10 @@ public final class MainActivity extends LibraryActivity {
             });
     input = add(field, input(str(R.string.message_codex), 16, true), 0, WRAP, 1);
     input.setEnabled(false);
-    input.setMinHeight(dp(44));
-    input.setFilters(new InputFilter[] {new InputFilter.LengthFilter(80000)});
+    input.setMinHeight(dp(48));
+    input.setMinWidth(0);
+    // Preserve an oversized paste for editing. The encrypted draft owns this state.
+    input.setSaveEnabled(false);
     input.addTextChangedListener(
         new Change() {
           public void changed(String s) {
@@ -505,24 +679,47 @@ public final class MainActivity extends LibraryActivity {
               if (app.api.demo == null) voice();
               else hint(str(R.string.demo_hint));
             });
-    send = add(field, icon("send", str(R.string.send), INK, 22, this::submit), 40, 40);
-    touch(send, MINT, 20, this::submit);
-    body.addOnLayoutChangeListener(
-        (v, x, y, r, b, ox, oy, or, ob) -> {
-          if (v != body || page != THREAD) return;
-          int height = b - y;
-          boolean small = height < dp(240);
-          if (compact == small) return;
-          compact = small;
-          top.setVisibility(small ? View.GONE : View.VISIBLE);
-          modelRow.setVisibility(small ? View.GONE : View.VISIBLE);
-          input.setMaxLines(small ? 2 : height < dp(340) ? 3 : 5);
-          if (draft != null) {
+    send = add(field, icon("send", str(R.string.send), INK, 22, this::submit), 48, 48);
+    touch(send, MINT, 24, this::submit);
+    int screenId = generation;
+    fitComposer =
+        () -> {
+          if (!here(screenId) || page != THREAD || input == null || draft == null) return;
+          int height = body.getHeight();
+          if (height <= 0) return;
+          float scale = getResources().getConfiguration().fontScale;
+          boolean small = height < dp(scale >= 1.25f ? 350 : 295);
+          if (compact != small) {
+            compact = small;
+            top.setVisibility(small ? View.GONE : View.VISIBLE);
+            modelRow.setVisibility(small ? View.GONE : View.VISIBLE);
             renderControls();
             attachScroll.setVisibility(small || draft.files.isEmpty() ? View.GONE : View.VISIBLE);
           }
-        });
-    loadDraft(!tid.isEmpty() ? "draft." + tid : jid.isEmpty() ? "new." + fid : "task." + jid);
+          // Budget for the actual line height, the keyboard and any visible status rows.
+          // Moving inside the same size class must still recalculate the number of lines.
+          int available = height - dp(34) - Math.min(dp(75), height / 4);
+          for (View part : new View[] {top, historyNotice, tracker, helper, modelRow, attachScroll})
+            if (part.getVisibility() == View.VISIBLE) available -= part.getHeight();
+          int lines =
+              Math.max(
+                  1,
+                  Math.min(
+                      5,
+                      (available - input.getPaddingTop() - input.getPaddingBottom())
+                          / Math.max(1, input.getLineHeight())));
+          if (input.getMaxLines() != lines) {
+            input.setMaxLines(lines);
+            EditText editor = input;
+            editor.post(
+                () -> {
+                  if (editor == input && editor.hasFocus() && editor.getSelectionEnd() >= 0)
+                    editor.bringPointIntoView(editor.getSelectionEnd());
+                });
+          }
+        };
+    body.getViewTreeObserver().addOnGlobalLayoutListener(fitComposer);
+    loadDraft(DraftStore.key(tid, jid, fid));
     updateModel();
     showHistory();
     if (!tid.isEmpty()) readHistory("", false);
@@ -571,6 +768,16 @@ public final class MainActivity extends LibraryActivity {
     JSONObject j = job();
     if (j != null)
       option(l, "activity", colorOf(j), str(R.string.progress), value(j, "phase"), () -> detail(j));
+    if (draft != null && !draft.submitting && !draft.retry.isEmpty()) {
+      String retry = draft.retry;
+      option(
+          l,
+          "activity",
+          AMBER,
+          str(R.string.check_submission),
+          str(R.string.check_submission_hint),
+          () -> detail(obj("id", retry)));
+    }
     option(l, "activity", PURPLE, str(R.string.codex_limits), "", this::limits);
     option(l, "alert", BLUE, str(R.string.report_a_bug), "", this::reportBug);
     if (!tid.isEmpty()) {
@@ -635,10 +842,14 @@ public final class MainActivity extends LibraryActivity {
     else connection = connectionError.isEmpty() ? "Checking" : "Offline";
 
     String report =
-        "Codex Droid " + installedVersion()
-            + "\nAndroid API " + Build.VERSION.SDK_INT
-            + "\nScreen: " + screen
-            + "\nConnection: " + connection;
+        "Codex Droid "
+            + installedVersion()
+            + "\nAndroid API "
+            + Build.VERSION.SDK_INT
+            + "\nScreen: "
+            + screen
+            + "\nConnection: "
+            + connection;
     return page == THREAD ? report + "\nCodex turn: " + bugReportTurn() : report;
   }
 
@@ -689,12 +900,17 @@ public final class MainActivity extends LibraryActivity {
             ? value(live, "effort")
             : effort.isEmpty() ? nativeEffort : effort;
     modelView.setText(modelName(m) + "  ⌄");
-    effortView.setText("Effort  " + effortName(e) + "  ⌄");
+    boolean narrow =
+        getResources().getConfiguration().screenWidthDp < 355
+            || getResources().getConfiguration().fontScale > 1.15f;
+    effortView.setText((narrow ? "" : "Effort  ") + effortName(e) + "  ⌄");
     modelView.setContentDescription(str(R.string.model_prefix) + modelName(m));
     effortView.setContentDescription("Effort " + effortName(e));
     boolean plan = (inTurn ? value(live, "mode") : mode).equals("plan");
     planView.setText(plan ? str(R.string.plan_selected) : str(R.string.plan));
     planView.setTextColor(plan ? MINT : SUB);
+    planView.setSelected(plan);
+    planView.setContentDescription(str(plan ? R.string.plan_on : R.string.plan_off));
     planView.setVisibility(
         settings != null && !settings.optBoolean("canPlan", true) && !plan
             ? View.GONE
@@ -829,7 +1045,7 @@ public final class MainActivity extends LibraryActivity {
                 selector(level);
               }),
           MATCH,
-          46);
+          WRAP);
       return;
     }
     String chosen = model.isEmpty() ? nativeModel : model;
@@ -944,6 +1160,15 @@ public final class MainActivity extends LibraryActivity {
         end++;
       }
       if (end > i + 1 && Markdown.hasStructure(text)) {
+        JSONArray attachments = new JSONArray();
+        boolean structured = false, missing = false;
+        for (int k = i; k < end; k++) {
+          JSONObject fragment = fresh.get(k);
+          structured |= fragment.has("attachments");
+          missing |= fragment.optBoolean("missing");
+          JSONArray ids = array(fragment, "attachments");
+          for (int h = 0; h < ids.length(); h++) attachments.put(ids.optString(h));
+        }
         fresh.set(
             i,
             obj(
@@ -954,7 +1179,13 @@ public final class MainActivity extends LibraryActivity {
                 "continuation",
                 first.optBoolean("continuation"),
                 "images",
-                first.optJSONArray("images")));
+                first.optJSONArray("images"),
+                "turnId",
+                value(first, "turnId"),
+                "missing",
+                missing,
+                "attachments",
+                structured ? attachments : null));
         fresh.subList(i + 1, end).clear();
       } else i = end - 1;
     }
@@ -963,35 +1194,38 @@ public final class MainActivity extends LibraryActivity {
   }
 
   void readHistory(String cursor, boolean force) {
-    if (tid.isEmpty() || fetching && !force) return;
+    if (tid.isEmpty() || threadState.loading && !force) return;
     final boolean prepend = !cursor.isEmpty();
-    fetching = true;
-    int g = generation, request = ++loading;
+    int g = generation, request = threadState.begin(app.authGeneration, prepend);
     String key = tid;
-    if (prepend) earlier.setText(str(R.string.loading));
-    if (force && messages.isEmpty()) message(str(R.string.refreshing_chat), false);
-    if (!force && !prepend && messages.isEmpty()) {
+    showHistory();
+    if (!prepend && messages.isEmpty()) {
       app.disk.execute(
           () -> {
             try {
-              JSONObject cached = new JSONObject(app.api.get("lastThread"));
-              if (!key.equals(value(cached, "id"))) return;
+              JSONObject cachedPage = new JSONObject(app.api.get("lastThread"));
+              if (!key.equals(value(cachedPage, "id"))) return;
               app.ui.post(
                   () -> {
-                    if (!here(g) || !fetching || loading != request || !messages.isEmpty()) return;
-                    prependMessages(array(cached, "messages"));
+                    if (!here(g)
+                        || !key.equals(tid)
+                        || !messages.isEmpty()
+                        || !threadState.cache(request, app.authGeneration)) return;
+                    documents = array(cachedPage, "files");
+                    prependMessages(array(cachedPage, "messages"));
+                    reconcilePending();
                     showHistory();
                     toBottom();
                   });
-            } catch (Exception ignored) {
+            } catch (JSONException ignored) {
             }
           });
     }
     app.request(
         () -> app.api.call("thread", obj("chat", key, "force", force, "cursor", cursor)),
         data -> {
-          if (!here(g) || request != loading) return;
-          fetching = false;
+          if (!here(g) || !key.equals(tid) || !threadState.success(request, app.authGeneration))
+            return;
           int first = history.getFirstVisiblePosition(),
               scroll = history.getChildCount() > 0 ? history.getChildAt(0).getTop() : 0;
           JSONArray items = array(data, "messages");
@@ -999,50 +1233,68 @@ public final class MainActivity extends LibraryActivity {
           if (!prepend) {
             documents = array(data, "files");
             messages.clear();
-            app.cache("lastThread", obj("id", key, "messages", items).toString());
-            if (recorder == null && draft.transfers == 0) message("", false);
+            app.cache(
+                "lastThread", obj("id", key, "messages", items, "files", documents).toString());
           }
           int inserted = prependMessages(items);
-          if (!prepend && !messages.isEmpty() && !provisional.isEmpty()) {
-            JSONObject last = messages.get(messages.size() - 1);
-            if (value(last, "role").equals("me")
-                && value(last, "text").trim().equals(provisional.trim())) provisional = "";
-          }
+          reconcilePending();
           showHistory();
           renderControls();
-          if (prepend) history.setSelectionFromTop(first + inserted, scroll);
+          if (prepend && first >= 0 && first + inserted > 0 && first > 0)
+            history.setSelectionFromTop(first + inserted, scroll);
+          else if (prepend) history.setSelection(0);
           else toBottom();
         },
         e -> {
-          if (!here(g) || request != loading) return;
-          fetching = false;
+          if (!here(g)
+              || !key.equals(tid)
+              || !threadState.fail(
+                  request,
+                  app.authGeneration,
+                  explain(e),
+                  e instanceof Api.Error && ((Api.Error) e).status == 409)) return;
           showHistory();
-          message(explain(e), true);
-          if (prepend) earlier.setText(str(R.string.retry_loading));
         });
   }
 
   void showHistory() {
     if (feed == null) return;
+    HistoryState state = threadState;
+    boolean failed = !state.error.isEmpty();
+    String notice = state.saved ? str(R.string.saved_history) + " · " : "";
+    if (state.expired) notice += str(R.string.history_refresh_needed);
+    else if (failed) notice += str(R.string.history_unavailable) + " · " + str(R.string.retry);
+    else if (state.saved || state.loading && !messages.isEmpty() && !state.earlier)
+      notice += str(R.string.refreshing_chat);
+    historyNotice.setVisibility(notice.isEmpty() ? View.GONE : View.VISIBLE);
+    historyNotice.setText(notice);
+    historyNotice.setEnabled(!state.loading);
     if (older.isEmpty()) {
       earlier.setText("");
       earlier.setHeight(0);
       pad(earlier, 0, 0, 0, 0);
     } else {
       earlier.setHeight(dp(52));
-      earlier.setText(str(R.string.load_earlier_messages));
+      earlier.setText(
+          state.expired
+              ? R.string.refresh_chat
+              : state.earlier && state.loading
+                  ? R.string.loading
+                  : state.earlier && failed
+                      ? R.string.retry_loading
+                      : R.string.load_earlier_messages);
     }
     feed.notifyDataSetChanged();
-    boolean empty = feed.getCount() == 0;
+    boolean empty = feed.getCount() == 0 && older.isEmpty();
     chatEmpty.setVisibility(empty ? View.VISIBLE : View.GONE);
     history.setVisibility(empty ? View.GONE : View.VISIBLE);
     if (empty && !tid.isEmpty()) {
       ((TextView) chatEmpty.getTag())
           .setText(
-              fetching || !cached
-                  ? str(R.string.opening_chat)
-                  : str(R.string.start_the_conversation));
-      emptyInfo.setText("");
+              failed
+                  ? R.string.history_unavailable
+                  : state.loading ? R.string.opening_chat : R.string.start_the_conversation);
+      emptyInfo.setText(failed ? state.error : "");
     }
   }
 
@@ -1139,7 +1391,18 @@ public final class MainActivity extends LibraryActivity {
 
   void thumbnail(LinearLayout parent, JSONObject file, boolean photo) {
     String name = value(file, "name");
-    JSONObject data = obj("chat", tid, "file", value(file, "id"), "name", name, "photo", photo);
+    JSONObject data =
+        obj(
+            "chat",
+            tid,
+            "file",
+            value(file, "id"),
+            "name",
+            name,
+            "size",
+            file.optLong("size", -1),
+            "photo",
+            photo);
     LinearLayout tile = inset(add(parent, col(), MATCH, WRAP), 0, 8, 2, 0);
     pad(tile, 6, 6, 6, 6);
     ImageView image = add(tile, new ImageView(this), MATCH, 158);
@@ -1159,7 +1422,7 @@ public final class MainActivity extends LibraryActivity {
 
     MessageView() {
       bubble = add(wrapper, col(), MATCH, WRAP);
-      head = add(bubble, row(), MATCH, 30);
+      head = add(bubble, row(), MATCH, 48);
       from = add(head, text("", 13, MINT, true), 0, WRAP, 1);
       copy =
           add(
@@ -1170,8 +1433,8 @@ public final class MainActivity extends LibraryActivity {
                   FAINT,
                   16,
                   () -> MainActivity.this.copy(value(previous, "text"))),
-              34,
-              30);
+              48,
+              48);
       content =
           add(bubble, new ReplyView(MainActivity.this, app.prefs.getInt("size", 16)), MATCH, WRAP);
       links = add(bubble, col(), MATCH, WRAP);
@@ -1223,12 +1486,21 @@ public final class MainActivity extends LibraryActivity {
               () -> picture(data));
         }
       }
-      if (!personal && raw.contains(str(R.string.file_label)) && documents.length() > 0) {
+      if (!personal && j.optBoolean("missing"))
+        label(links, str(R.string.missing_document), 13, AMBER, false);
+      if (!personal && documents.length() > 0) {
+        HashSet<String> ids = new HashSet<>();
+        JSONArray linked = array(j, "attachments");
+        for (int i = 0; i < linked.length(); i++) ids.add(linked.optString(i));
         HashSet<String> seen = new HashSet<>();
         for (int i = 0; i < documents.length(); i++) {
           JSONObject file = documents.optJSONObject(i);
           String name = value(file, "name");
-          if (!raw.contains(str(R.string.file_label) + name) || !seen.add(name)) continue;
+          boolean linkedHere =
+              j.has("attachments")
+                  ? ids.contains(value(file, "id"))
+                  : raw.contains("File · " + name) || raw.contains("Файл · " + name);
+          if (!linkedHere || !seen.add(name)) continue;
           int count = 0;
           for (int k = 0; k < documents.length(); k++)
             if (name.equals(value(documents.optJSONObject(k), "name"))) count++;
@@ -1261,7 +1533,18 @@ public final class MainActivity extends LibraryActivity {
               14,
               () -> {
                 if (multiple) showChatFiles();
-                else saveTo(name, obj("chat", tid, "file", value(file, "id"), "name", name));
+                else
+                  saveTo(
+                      name,
+                      obj(
+                          "chat",
+                          tid,
+                          "file",
+                          value(file, "id"),
+                          "name",
+                          name,
+                          "size",
+                          file.optLong("size", -1)));
               });
           if (seen.size() >= 4) break;
         }
@@ -1297,13 +1580,35 @@ public final class MainActivity extends LibraryActivity {
         full -> {
           if (!jid.equals(key) || !running(job())) return;
           String text = value(full, "prompt");
-          if (messages.isEmpty()
-              || !value(messages.get(messages.size() - 1), "text").equals(text)) {
-            provisional = shortText(text, 4800);
-            showHistory();
-            toBottom();
-          }
+          pendingJob = key;
+          pendingTurn = value(full, "turnId");
+          provisional = shortText(text, 4800);
+          reconcilePending();
+          showHistory();
+          toBottom();
         });
+  }
+
+  void reconcilePending() {
+    if (provisional.isEmpty() || !pendingJob.equals(jid)) return;
+    // Old bridges have no IDs. Match only a trailing user block in that case.
+    boolean trailing = true;
+    for (int i = messages.size() - 1; i >= 0; i--) {
+      JSONObject row = messages.get(i);
+      if (!"me".equals(value(row, "role"))) {
+        trailing = false;
+        continue;
+      }
+      if (HistoryState.represented(
+          pendingJob,
+          pendingTurn,
+          jid,
+          value(row, "turnId"),
+          trailing && value(row, "text").trim().equals(provisional.trim()))) {
+        provisional = "";
+        return;
+      }
+    }
   }
 
   JSONObject job() {
@@ -1331,15 +1636,16 @@ public final class MainActivity extends LibraryActivity {
     }
     localJob = j;
     jid = value(j, "id");
+    if (jid.equals(pendingJob) && !value(j, "turnId").isEmpty()) {
+      pendingTurn = value(j, "turnId");
+      boolean visible = !provisional.isEmpty();
+      reconcilePending();
+      if (visible && provisional.isEmpty()) showHistory();
+    }
     String chat = value(j, "chat");
     if (tid.isEmpty() && !chat.isEmpty()) {
       tid = chat;
-      if (draft.loaded && !draft.submitting && draft.tag.startsWith("new.")) {
-        drafts.remove(draft.tag);
-        app.cache(draft.tag, "");
-        draft.tag = "draft." + tid;
-        drafts.put(draft.tag, draft);
-      }
+      bindDraft(j);
       currentTitle = value(j, "title");
       title.setText(currentTitle);
       if (provisional.isEmpty() && running(j)) getProvisional(j);
@@ -1382,7 +1688,9 @@ public final class MainActivity extends LibraryActivity {
     boolean steering =
         active && !question && j.optBoolean("steer") && j.optString("state").equals("run");
     boolean voice = recorder != null;
-    boolean blocked = !draft.loaded || draft.transfers > 0 || draft.submitting || voice;
+    int limit = steering ? InputLimits.FOLLOW_UP : InputLimits.MESSAGE;
+    boolean overflow = !question && InputLimits.tooLong(draft.text, limit);
+    boolean blocked = !draft.loaded || draft.transfers > 0 || draft.submitting || voice || overflow;
     boolean can =
         !blocked
             && (!active || steering || question)
@@ -1408,9 +1716,18 @@ public final class MainActivity extends LibraryActivity {
                             ? str(R.string.demo_message)
                             : str(R.string.message_codex));
     input.setEnabled(!draft.submitting && draft.loaded && !voice);
-    if (!draft.error.isEmpty()) message(draft.error, true);
-    else if (draft.recordingUpload) message(str(R.string.transcribing_on_pc), false);
-    else if (draft.transfers > 0) message(str(R.string.sending_files) + draft.transfers, false);
+    if (overflow) {
+      helper.setTag(Boolean.TRUE);
+      message(getString(R.string.too_many_characters, InputLimits.length(draft.text), limit), true);
+    } else if (Boolean.TRUE.equals(helper.getTag())) {
+      helper.setTag(null);
+      message("", false);
+    }
+    if (!overflow) {
+      if (!draft.error.isEmpty()) message(draft.error, true);
+      else if (draft.recordingUpload) message(str(R.string.transcribing_on_pc), false);
+      else if (draft.transfers > 0) message(str(R.string.sending_files) + draft.transfers, false);
+    }
     boolean visible = j != null || desktop;
     tracker.setVisibility(visible && (!compact || question) ? View.VISIBLE : View.GONE);
     if (!visible) return;
@@ -1425,6 +1742,8 @@ public final class MainActivity extends LibraryActivity {
                 : str(R.string.choose_a_reply))
             : (desktop ? str(R.string.pc_prefix) : "") + value(task, "phase");
     jobText.setText(label);
+    jobBox.setContentDescription(
+        (question ? str(R.string.reply_to_codex) : str(R.string.progress)) + " · " + label);
     jobTimer.setText(duration(task));
     jobTimer.setTextColor(accent);
     jobAction.setText(question ? "?" : !active && !desktop ? "✓" : "●");
@@ -1543,9 +1862,16 @@ public final class MainActivity extends LibraryActivity {
           p,
           str(R.string.send_reply),
           () -> {
-            String s = field.getText().toString().trim();
-            if (s.isEmpty()) {
+            String s = field.getText().toString();
+            if (s.trim().isEmpty()) {
               field.setError(str(R.string.type_a_reply));
+              return;
+            }
+            if (InputLimits.tooLong(s, InputLimits.ANSWER)) {
+              field.setError(
+                  getString(
+                      R.string.too_many_characters, InputLimits.length(s), InputLimits.ANSWER));
+              field.requestFocus();
               return;
             }
             answer(job, q, -1, s);
@@ -1581,7 +1907,8 @@ public final class MainActivity extends LibraryActivity {
         || draft.transfers > 0
         || recorder != null) return;
     final Draft d = draft;
-    final String raw = d.text.trim();
+    final String submittedText = d.text;
+    final String raw = d.text.trim().isEmpty() ? "" : d.text;
     JSONObject j = job();
     if (running(j)) {
       if (j.optJSONObject("question") != null) {
@@ -1592,7 +1919,9 @@ public final class MainActivity extends LibraryActivity {
         hint(str(R.string.attach_files_after_the_current));
         return;
       }
-      if (!j.optBoolean("steer") || raw.isEmpty()) return;
+      if (!j.optBoolean("steer")
+          || raw.isEmpty()
+          || InputLimits.tooLong(raw, InputLimits.FOLLOW_UP)) return;
       d.submitting = true;
       d.error = "";
       renderControls();
@@ -1600,10 +1929,11 @@ public final class MainActivity extends LibraryActivity {
           () -> app.api.call("steer", obj("id", j.optString("id"), "text", raw)),
           success -> {
             d.submitting = false;
-            d.text = "";
+            if (submittedText.equals(d.text)) d.text = "";
             saveDraft(d);
             if (draft == d && alive()) {
-              input.setText("");
+              input.setText(d.text);
+              if (hasShared()) confirmShare();
               renderControls();
               hideKeyboard();
               hint(str(R.string.follow_up_sent));
@@ -1617,7 +1947,8 @@ public final class MainActivity extends LibraryActivity {
           });
       return;
     }
-    if (raw.isEmpty() && d.files.isEmpty()) return;
+    if ((raw.isEmpty() && d.files.isEmpty()) || InputLimits.tooLong(raw, InputLimits.MESSAGE))
+      return;
     JSONArray uploads = new JSONArray();
     for (JSONObject file : d.files) uploads.put(value(file, "id"));
     final String key;
@@ -1630,16 +1961,21 @@ public final class MainActivity extends LibraryActivity {
         obj(
             "chat", tid, "folder", fid, "text", raw, "model", m, "effort", e, "mode", mode,
             "uploads", uploads);
-    String signature;
-    try {
-      signature =
-          hex(
-              java.security.MessageDigest.getInstance("SHA-256")
-                  .digest(payload.toString().getBytes("UTF-8")));
-    } catch (Exception x) {
-      hint(str(R.string.cannot_prepare_the_message));
-      return;
-    }
+    String signature = digest(payload.toString());
+    // Store just enough to acknowledge a lost start response from a later sync.
+    // Text, settings and individual attachments can all change independently.
+    d.submitted =
+        obj(
+            "text",
+            digest(submittedText),
+            "mode",
+            d.mode,
+            "model",
+            d.model,
+            "effort",
+            d.effort,
+            "uploads",
+            uploads);
     if (!signature.equals(d.signature) || d.retry.isEmpty()) {
       d.retry = UUID.randomUUID().toString();
       d.signature = signature;
@@ -1656,7 +1992,7 @@ public final class MainActivity extends LibraryActivity {
     d.error = "";
     message(str(R.string.sending_request_to_pc), false);
     renderControls();
-    app.prefs.edit().putBoolean("tracking." + key, true).apply();
+    app.prefs.edit().putLong("tracking." + key, System.currentTimeMillis() / 1000).apply();
     app.submitting++;
     app.beginWatch();
     app.request(
@@ -1664,45 +2000,15 @@ public final class MainActivity extends LibraryActivity {
         result -> {
           app.submitting = Math.max(0, app.submitting - 1);
           d.submitting = false;
-          d.text = d.retry = d.signature = d.error = "";
-          d.override = false;
-          d.files.clear();
-          saveDraft(d);
-          if (!alive()) return;
-          if (draft == d && page == THREAD) {
-            String old = d.tag;
-            jid = key;
-            localJob = result;
-            seenDone = "";
-            external = null;
-            lastQuestion = "";
-            if (old.startsWith("new.")) {
-              drafts.remove(old);
-              d.tag = "task." + jid;
-              drafts.put(d.tag, d);
-              title.setText(currentTitle = value(result, "title"));
-            }
-            provisional = shortText(raw.isEmpty() ? str(R.string.attachments) : raw, 4800);
-            input.setText("");
-            renderFiles();
-            message("", false);
-            showHistory();
-            toBottom();
-            chatJobs(obj(), app.snapshot);
-          } else hint(str(R.string.task_started));
-          if (!app.watching) app.beginWatch();
-          if (value(result, "chat").isEmpty() || !chats.byId.containsKey(value(result, "chat")))
-            timer.postDelayed(() -> refresh(false), 2300);
-          timer.postDelayed(
-              () -> {
-                if (!app.watching) sync();
-              },
-              1500);
+          confirmStart(d, key, result);
         },
         ex -> {
           app.submitting = Math.max(0, app.submitting - 1);
           d.submitting = false;
+          if (confirmFromSync(d)) return;
           d.error = explain(ex);
+          if (!(ex instanceof Api.Error) || ((Api.Error) ex).status >= 500)
+            d.error += " " + str(R.string.check_submission_hint);
           saveDraft(d);
           if (ex instanceof Api.Error && ((Api.Error) ex).status < 500)
             app.prefs.edit().remove("tracking." + key).apply();
@@ -1715,11 +2021,84 @@ public final class MainActivity extends LibraryActivity {
         });
   }
 
+  private static String digest(String text) {
+    try {
+      return hex(
+          java.security.MessageDigest.getInstance("SHA-256")
+              .digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    } catch (java.security.NoSuchAlgorithmException impossible) {
+      throw new AssertionError(impossible);
+    }
+  }
+
+  private boolean confirmFromSync(Draft d) {
+    if (!d.loaded
+        || d.submitting
+        || d.submitted == null
+        || d.retry.isEmpty()
+        || app.api.demo != null) return false;
+    JSONObject result = app.current("", d.retry);
+    if (result == null) return false;
+    confirmStart(d, d.retry, result);
+    return true;
+  }
+
+  private void confirmStart(Draft d, String key, JSONObject result) {
+    JSONObject sent = d.submitted;
+    if (sent == null || !key.equals(d.retry) || !key.equals(value(result, "id"))) return;
+    String old = d.tag;
+    boolean sameText = digest(d.text).equals(value(sent, "text"));
+    String raw = sameText ? d.text : "";
+    if (sameText) d.text = "";
+    if (d.mode.equals(value(sent, "mode"))
+        && d.model.equals(value(sent, "model"))
+        && d.effort.equals(value(sent, "effort"))) d.override = false;
+    Set<String> used = new HashSet<>();
+    JSONArray sentFiles = array(sent, "uploads");
+    for (int i = 0; i < sentFiles.length(); ++i) used.add(sentFiles.optString(i));
+    d.files.removeIf(file -> used.contains(value(file, "id")));
+    accepted(d, key, value(result, "chat"));
+    if (!alive()) return;
+    if (draft == d && page == THREAD) {
+      jid = key;
+      localJob = result;
+      seenDone = "";
+      external = null;
+      lastQuestion = "";
+      if (!old.startsWith("draft.")) {
+        title.setText(currentTitle = value(result, "title"));
+      }
+      pendingJob = key;
+      pendingTurn = value(result, "turnId");
+      provisional =
+          sameText ? shortText(raw.trim().isEmpty() ? str(R.string.attachments) : raw, 4800) : "";
+      if (!input.getText().toString().equals(d.text)) {
+        input.setText(d.text);
+        input.setSelection(input.length());
+      }
+      renderFiles();
+      message("", false);
+      showHistory();
+      toBottom();
+      chatJobs(obj(), app.snapshot);
+      if (draft == d && drafts.get(d.tag) != d) loadDraft(d.tag);
+      else if (hasShared()) confirmShare();
+    } else if (running(result)) hint(str(R.string.task_started));
+    if (!app.watching) app.beginWatch();
+    if (value(result, "chat").isEmpty() || !chats.byId.containsKey(value(result, "chat")))
+      timer.postDelayed(() -> refresh(false), 2300);
+    timer.postDelayed(
+        () -> {
+          if (!app.watching) sync();
+        },
+        1500);
+  }
+
   void renderFiles() {
     attachRail.removeAllViews();
     attachScroll.setVisibility(compact || draft.files.isEmpty() ? View.GONE : View.VISIBLE);
     for (JSONObject f : draft.files) {
-      LinearLayout chip = add(attachRail, row(), WRAP, 39);
+      LinearLayout chip = add(attachRail, row(), WRAP, 48);
       chip.setBackground(bg(RAISED, 12));
       pad(chip, 9, 0, 0, 0);
       String name = value(f, "name");
@@ -1746,8 +2125,8 @@ public final class MainActivity extends LibraryActivity {
                 app.request(
                     () -> app.api.call("discard", obj("id", f.optString("id"))), j -> {}, e -> {});
               }),
-          37,
-          39);
+          48,
+          48);
       space(attachRail, 6);
     }
   }
@@ -1778,7 +2157,7 @@ public final class MainActivity extends LibraryActivity {
   }
 
   void attach(ArrayList<Uri> uris, Draft d) {
-    if (uris.size() + d.files.size() + d.transfers > 20) {
+    if (uris.size() + d.files.size() + d.transfers > InputLimits.FILES) {
       hint(str(R.string.up_to_files_per_message));
       return;
     }
@@ -1861,9 +2240,10 @@ public final class MainActivity extends LibraryActivity {
           if (sheet != d || !alive()) return;
           documents = array(data, "files");
           p.removeAllViews();
-          if (documents.length() == 0) {
+          if (data.optInt("unavailable") > 0) description(p, str(R.string.file_missing));
+          if (documents.length() == 0 && data.optInt("unavailable") == 0) {
             empty(p, "file", str(R.string.no_files_yet), str(R.string.ask_codex_to_send_a));
-          } else {
+          } else if (documents.length() > 0) {
             description(p, str(R.string.tap_a_file_to_choose));
             for (int i = 0; i < documents.length(); i++) {
               JSONObject file = documents.optJSONObject(i);
@@ -1876,7 +2256,17 @@ public final class MainActivity extends LibraryActivity {
                   bytes(file.optLong("size")) + "  ·  " + age(file.optLong("updated")),
                   () -> {
                     closeSheet();
-                    saveTo(name, obj("chat", chat, "file", value(file, "id"), "name", name));
+                    saveTo(
+                        name,
+                        obj(
+                            "chat",
+                            chat,
+                            "file",
+                            value(file, "id"),
+                            "name",
+                            name,
+                            "size",
+                            file.optLong("size", -1)));
                   });
             }
           }
@@ -1887,34 +2277,36 @@ public final class MainActivity extends LibraryActivity {
   }
 
   void saveTo(String name, JSONObject data) {
-    pendingSave = data;
-    String ext = android.webkit.MimeTypeMap.getFileExtensionFromUrl(Uri.encode(name));
-    String mime =
-        android.webkit.MimeTypeMap.getSingleton()
-            .getMimeTypeFromExtension(ext.toLowerCase(Locale.ROOT));
-    Intent create =
-        new Intent(Intent.ACTION_CREATE_DOCUMENT)
-            .addCategory(Intent.CATEGORY_OPENABLE)
-            .putExtra(Intent.EXTRA_TITLE, name)
-            .setType(mime == null ? "application/octet-stream" : mime);
-    try {
-      startActivityForResult(create, SAVE);
-    } catch (Exception e) {
-      hint(str(R.string.could_not_open_the_save));
-      pendingSave = null;
-    }
+    if (pendingSave != null) pendingSave.cancel();
+    pendingSave = new FileExport(this, name, data);
+    pendingSave.start();
+  }
+
+  @Override
+  protected void onDestroy() {
+    if (pendingSave != null) pendingSave.cancel();
+    super.onDestroy();
   }
 
   @Override
   protected void onActivityResult(int requestCode, int resultCode, Intent data) {
     super.onActivityResult(requestCode, resultCode, data);
-    if (resultCode != RESULT_OK || data == null || !authorized) return;
+    if (requestCode == FileExport.SAVE) {
+      if (pendingSave != null) pendingSave.result(resultCode, data);
+      else if (resultCode == RESULT_OK) hint(str(R.string.export_interrupted));
+      return;
+    }
+    if (resultCode != RESULT_OK || data == null || !authorized) {
+      if (requestCode == PICK) picking = null;
+      return;
+    }
     if (requestCode == PICK && picking != null) {
       ArrayList<Uri> uris = new ArrayList<>();
       addUri(uris, data.getData());
       ClipData clipData = data.getClipData();
       if (clipData != null) {
-        if (clipData.getItemCount() > 20) {
+        if (clipData.getItemCount() > InputLimits.FILES) {
+          picking = null;
           hint(str(R.string.select_up_to_files_at));
           return;
         }
@@ -1925,43 +2317,6 @@ public final class MainActivity extends LibraryActivity {
       picking = null;
       if (d == draft && !uris.isEmpty()) attach(uris, d);
       else hint(str(R.string.select_your_files_again));
-    }
-    if (requestCode == SAVE
-        && pendingSave != null
-        && data.getData() != null
-        && "content".equals(data.getData().getScheme())) {
-      JSONObject body = pendingSave;
-      pendingSave = null;
-      Uri uri = data.getData();
-      LinearLayout panel = sheet(str(R.string.download));
-      Dialog dialog = sheet;
-      TextView info = description(panel, str(R.string.receiving_file_from_pc));
-      Wire.Progress progress =
-          new Wire.Progress() {
-            long last = 0;
-
-            public void update(long size, long total) {
-              if (SystemClock.elapsedRealtime() - last < 380 && size < total) return;
-              last = SystemClock.elapsedRealtime();
-              app.ui.post(
-                  () -> {
-                    if (sheet == dialog) info.setText(percent(str(R.string.to_phone), size, total));
-                  });
-            }
-          };
-      app.request(
-          () -> {
-            app.api.download(body, uri, progress);
-            return obj();
-          },
-          r -> {
-            if (dialog == sheet) closeSheet();
-            if (alive()) hint(str(R.string.file_saved));
-          },
-          e -> {
-            if (dialog == sheet) info.setText(explain(e));
-            else issue(e);
-          });
     }
   }
 
@@ -2083,6 +2438,14 @@ public final class MainActivity extends LibraryActivity {
   Wire.Progress transferProgress(Draft owner, String label) {
     return new Wire.Progress() {
       long last;
+
+      public void reconnecting() {
+        app.ui.post(
+            () -> {
+              if (draft == owner && alive() && owner.transfers > 0)
+                message(str(R.string.transfer_reconnecting), false);
+            });
+      }
 
       public void update(long n, long total) {
         if (SystemClock.elapsedRealtime() - last < 360 && n < total) return;

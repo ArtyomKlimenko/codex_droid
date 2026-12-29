@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .chat_files import ChatFiles, display_attachments
 from .codex_adapter import CodexAdapter, _activity, _connection, _writer_held
-from .lang import tr
+from .lang import language, tr
 from .projects import codex_folders
 from .storage import private_write, redact
 
@@ -40,15 +40,15 @@ def project_key(folder):
     return hashlib.sha256(source.encode()).hexdigest()[:20]
 
 
-def short_message(message):
+def short_message(message, names=None):
     for prefix, role in (("Вы · ", "me"), ("Codex · ", "bot")):
         if message.startswith(prefix):
             message = message[len(prefix) :]
             break
     else:
         role = "bot"
-    message = display_attachments(redact(message))
     message = re.sub(r"\n*<droid_files>.*?</droid_files>\s*$", "", message, flags=re.S)
+    message = display_attachments(redact(message), names if role == "bot" else None)
     return {"role": role, "text": message.strip()}
 
 
@@ -63,14 +63,21 @@ class Library:
         self.refreshed = -100
         self.lock = asyncio.Lock()
         self.cursors = OrderedDict()
+        self.pages = OrderedDict()
+        self.catalog = None
+        self.changes = 0
         self.history_cache = OrderedDict()
+        self.history_order = 0
         self.discovered = {}
         self.assignments = load(root / "assignments.json")
         self.prefs = load(root / "prefs.json")
 
     def personal(self, key, value):
-        self.prefs[key] = value
-        private_write(self.root / "prefs.json", json.dumps(self.prefs))
+        updated = {**self.prefs, key: value}
+        private_write(self.root / "prefs.json", json.dumps(updated))
+        self.prefs = updated
+        self.changes += 1
+        self.catalog = None
 
     def remember(self, tid, title, folder, model, effort):
         if folder in self.folders:
@@ -93,13 +100,17 @@ class Library:
         self.invalidate(tid)
 
     def invalidate(self, tid):
-        self.history_cache.pop(tid, None)
+        self.changes += 1
+        for key in list(self.history_cache):
+            if key[0] == tid:
+                self.history_cache.pop(key)
         self.refreshed = -100
 
     async def refresh(self, force=False):
         async with self.lock:
             if time.monotonic() - self.refreshed < (0.5 if force else 18):
                 return
+            changes = self.changes
             rows = await self.adapter.list_chats(details=True)
             index = {x["id"]: x.copy() for x in rows}
             for tid, row in list(self.discovered.items()):
@@ -107,25 +118,33 @@ class Library:
                     del self.discovered[tid]
                 else:
                     index[tid] = row.copy()
-            folders = {}
-            for f in codex_folders(list(index.values()), self.assignments):
-                fid = project_key(f)
-                folders[fid] = f
-                for c in f.chats:
-                    c["folder"] = fid
-            self.chats, self.folders = index, folders
-            self.refreshed = time.monotonic()
+            self.chats, self.folders = (
+                index,
+                await asyncio.to_thread(self._group, index, self.assignments.copy()),
+            )
+            self.refreshed = time.monotonic() if changes == self.changes else -100
+            self.catalog = None
 
-    async def home(self, force=False):
-        await self.refresh(force)
-        folders = [
+    @staticmethod
+    def _group(index, assignments):
+        folders = {}
+        for folder in codex_folders(list(index.values()), assignments):
+            fid = project_key(folder)
+            folders[fid] = folder
+            for chat in folder.chats:
+                chat["folder"] = fid
+        return folders
+
+    @staticmethod
+    def _catalog(chats, folders, preferences):
+        projects = [
             dict(id=key, title=clean(f.label, 80), count=len(f.chats), create=bool(f.cwd))
-            for key, f in self.folders.items()
+            for key, f in folders.items()
         ]
-        chats = []
-        for tid, c in self.chats.items():
-            prefs = self.prefs.get(tid, {})
-            chats.append(
+        rows = []
+        for tid, c in chats.items():
+            prefs = preferences.get(tid, {})
+            rows.append(
                 dict(
                     id=tid,
                     title=clean(c["title"], 180),
@@ -137,8 +156,82 @@ class Library:
                     started=c.get("started", 0),
                 )
             )
-        chats.sort(key=lambda c: -c["updated"])
-        return dict(chats=chats, folders=folders)
+        rows.sort(key=lambda c: -c["updated"])
+        return rows, projects
+
+    @staticmethod
+    def _select(rows, query, folder, favorites, activity):
+        needle = query.strip().casefold()
+        selected = [
+            row
+            for row in rows
+            if (not folder or row["folder"] == folder)
+            and (favorites is None or row["id"] in favorites)
+            and (not needle or needle in row["title"].casefold())
+        ]
+        selected.sort(
+            key=lambda c: -max(c["updated"], c["started"] if c["active"] else 0, activity.get(c["id"], 0))
+        )
+        return selected, [row for row in rows if row["active"]]
+
+    def _page(self, rows, start, size, expires):
+        end = start + size
+        cursor = ""
+        if end < len(rows):
+            cursor = secrets.token_hex(16)
+            self.pages[cursor] = (rows, end, size, expires)
+            while len(self.pages) > 32:
+                self.pages.popitem(last=False)
+        return dict(paging=1, chats=rows[start:end], total=len(rows), next=cursor)
+
+    async def home(self, force=False, *, options=None, activity=None):
+        opts = options or {}
+        paged = "pageSize" in opts
+        size = opts.get("pageSize")
+        if paged:
+            if type(size) is not int or not 1 <= size <= 200:
+                raise Problem(tr("Неверный размер страницы.", "Invalid page size."))
+            now = time.monotonic()
+            for cursor, entry in tuple(self.pages.items()):
+                if entry[3] <= now:
+                    del self.pages[cursor]
+            if cursor := opts.get("cursor"):
+                # Each cursor pins the ordered result, so sorting a fresh list never
+                # changes which IDs a subsequent page from this snapshot contains.
+                entry = self.pages.get(cursor)
+                if not entry or entry[2] != size:
+                    raise Problem(tr("Обновите список чатов.", "Refresh the chat list."), 409)
+                return self._page(*entry)
+        await self.refresh(force)
+        catalog = self.catalog
+        if catalog is None:
+            current = self.chats
+            revision = self.changes
+            catalog = await asyncio.to_thread(self._catalog, current, self.folders, self.prefs.copy())
+            if current is self.chats and revision == self.changes:
+                self.catalog = catalog
+        rows, folders = catalog
+        if not paged:
+            return dict(chats=rows, folders=folders)
+        query, folder = opts.get("query", ""), opts.get("folder", "")
+        favorites = opts.get("favorites")
+        if (
+            not isinstance(query, str)
+            or len(query) > 1000
+            or favorites is not None
+            and (
+                not isinstance(favorites, list)
+                or len(favorites) > 20000
+                or any(not isinstance(key, str) or len(key) > 220 for key in favorites)
+            )
+        ):
+            raise Problem(tr("Проверьте параметры поиска.", "Invalid search parameters."))
+        selected, active = await asyncio.to_thread(
+            self._select, rows, query, folder, None if favorites is None else set(favorites), activity or {}
+        )
+        return dict(
+            **self._page(selected, 0, size, time.monotonic() + 300), folders=folders, activeChats=active
+        )
 
     async def chat(self, tid):
         if not tid:
@@ -195,20 +288,21 @@ class Library:
                         refs.append(dict(id=key, name=name, size=stream.seek(0, 2)))
         return refs
 
+    def document_index(self, tid):
+        try:
+            entries, unavailable = self.files(tid).scan()
+        except OSError:
+            entries, unavailable = [], 1
+        return dict(
+            files=[
+                dict(id=doc.id, name=doc.name, size=size, updated=stamp // 1_000_000_000)
+                for doc, size, stamp in entries
+            ],
+            unavailable=unavailable,
+        )
+
     def documents(self, tid):
-        archive = self.files(tid)
-        items = []
-        for doc in archive.list():
-            path = archive.directory / doc.id
-            items.append(
-                dict(
-                    id=doc.id,
-                    name=doc.name,
-                    size=(path / doc.name).stat().st_size,
-                    updated=int(path.stat().st_mtime),
-                )
-            )
-        return items
+        return self.document_index(tid)["files"]
 
     async def settings(self, tid, fid=""):
         if tid:
@@ -234,60 +328,90 @@ class Library:
             )
         return mobile
 
+    def _messages(self, tid, raw, refs):
+        messages = []
+        for item in raw:
+            images, names, turn = [], [], ""
+            if isinstance(item, tuple):
+                item, paths, *identity = item
+                if identity:
+                    turn = identity[0]
+                if paths:
+                    with contextlib.suppress(ValueError, OSError):
+                        images = self.image_refs(tid, paths)
+                    for _ in images:
+                        item = item.removesuffix("\n[Изображение]")
+            row = short_message(item, names)
+            if not row["text"] and not images:
+                continue
+            text = row["text"] or tr("Фото", "Photo")
+            # Bind a link to the fragment containing its label. Only IDs from this
+            # chat's private archive go on the wire, never a path from the transcript.
+            links = [(text.find(tr("Файл · ", "File · ") + name), refs.get(name)) for name in names]
+            offset = 0
+            while offset < len(text):
+                end = min(len(text), offset + 4800)
+                if end < len(text):
+                    split = max(text.rfind("\n", offset + 3000, end), text.rfind(" ", offset + 3000, end))
+                    if split >= 0:
+                        end = split + 1
+                part = dict(role=row["role"], text=text[offset:end], continuation=offset != 0)
+                if turn:
+                    part["turnId"] = turn
+                if offset == 0 and images:
+                    part["images"] = images
+                if row["role"] == "bot":
+                    ids = [key for pos, key in links if offset <= pos < end]
+                    part["attachments"] = [key for key in ids if key]
+                    if None in ids:
+                        part["missing"] = True
+                messages.append(part)
+                offset = end
+        return messages
+
     async def history(self, tid, token="", force=False):
+        self.history_order += 1
+        order = self.history_order
         await self.chat(tid)
+        revision = self.changes
+        cache_key = (tid, language.get())
+        index = dict(files=[], unavailable=0)
         if token:
-            if token not in self.cursors or self.cursors[token][0] != tid:
+            if (
+                not isinstance(token, str)
+                or token not in self.cursors
+                or self.cursors[token][0] != cache_key
+            ):
                 raise Problem(
                     tr("Страница устарела. Обновите чат.", "Page expired. Refresh the chat."), 409
                 )
-            _, cursor, leftover = self.cursors[token]
+            _, cursor, leftover, refs = self.cursors[token]
         else:
             cursor, leftover = None, []
-            cached = self.history_cache.get(tid)
+            cached = self.history_cache.get(cache_key)
             if not force and cached and time.monotonic() - cached[0] < 5:
                 return cached[1]
+            index = await asyncio.to_thread(self.document_index, tid)
+            # Newest entry first. Multiple saved versions remain selectable on Android.
+            refs = {f["name"]: f["id"] for f in reversed(index["files"])}
         if leftover:
             messages = list(leftover)
         else:
             raw, cursor = await self.adapter.history_page(tid, cursor, include_images=True)
-            messages = []
-            for item in raw:
-                images = []
-                if isinstance(item, tuple):
-                    item, paths = item
-                    images = self.image_refs(tid, paths)
-                    for _ in images:
-                        item = item.removesuffix("\n[Изображение]")
-                row = short_message(item)
-                if not row["text"] and not images:
-                    continue
-                text = row["text"] or tr("Фото", "Photo")
-                # Bound the cost of a single TextView, even for long copied logs.
-                offset = 0
-                while offset < len(text):
-                    end = min(len(text), offset + 4800)
-                    if end < len(text):
-                        split = max(
-                            text.rfind("\n", offset + 3000, end), text.rfind(" ", offset + 3000, end)
-                        )
-                        if split >= 0:
-                            end = split + 1
-                    messages.append(dict(role=row["role"], text=text[offset:end], continuation=offset != 0))
-                    if offset == 0 and images:
-                        messages[-1]["images"] = images
-                    offset = end
-        # Always open the latest messages. Keep the rest behind opaque, chat-bound cursors.
+            messages = await asyncio.to_thread(self._messages, tid, raw, refs)
         extra, messages = messages[:-16], messages[-16:]
         more = ""
         if extra or cursor is not None:
             more = secrets.token_hex(12)
-            self.cursors[more] = (tid, cursor, extra)
+            self.cursors[more] = (cache_key, cursor, extra, refs)
             while len(self.cursors) > 80:
                 self.cursors.popitem(last=False)
-        result = dict(messages=messages, older=more, files=self.documents(tid) if not token else [])
-        if not token:
-            self.history_cache[tid] = (time.monotonic(), result)
+        result = dict(messages=messages, older=more, **index)
+        # A turn can finish while the CLI reads its history. Do not cache that
+        # old snapshot over an invalidation or a newer forced read.
+        current = self.history_cache.get(cache_key)
+        if not token and revision == self.changes and (not current or order > current[2]):
+            self.history_cache[cache_key] = (time.monotonic(), result, order)
             while len(self.history_cache) > 20:
                 self.history_cache.popitem(last=False)
         return result

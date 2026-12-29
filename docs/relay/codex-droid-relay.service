@@ -1,0 +1,16 @@
+[Unit]
+Description=Codex Droid TLS pass-through to the reverse SSH listener
+Requires=codex-droid-relay.socket
+After=codex-droid-relay.socket
+
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --connections-max=64 --exit-idle-time=1min 127.0.0.1:19765
+DynamicUser=true
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictSUIDSGID=true
+MemoryMax=64M

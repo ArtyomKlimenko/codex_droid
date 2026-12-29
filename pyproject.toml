@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-voice = ["faster-whisper>=1.2,<2"]
+voice = ["faster-whisper==1.2.1", "av==18.1.1"]
 
 [project.scripts]
 codex-droid = "codex_droid.__main__:main"

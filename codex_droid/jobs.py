@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import re
@@ -14,19 +15,44 @@ from collections import OrderedDict
 from pathlib import Path
 
 from .chat_files import FILE_MARKER, display_attachments, open_attachment, published_attachments
-from .codex_adapter import RpcError
+from .codex_adapter import CheckQueue, ExternalTurn, RpcError
 from .lang import tr
 from .library import Problem, clean
 from .storage import filename, is_image_file, redact
 
 ACTIVE = {"run", "question", "stopping"}
+ACTIVE_SQL = "json_extract(data, '$.state') IN ('run','question','stopping')"
 KEY = re.compile(r"[a-z0-9-]{16,64}")
 MAX_FILE = 25 * 1024**2
 MAX_TOTAL = 80 * 1024**2
+MAX_PROMPT, MAX_FOLLOW_UP, MAX_ANSWER = 80000, 16000, 12000
+
+
+def checked_text(data, limit):
+    value = data.get("text", "")
+    if not isinstance(value, str):
+        raise Problem(tr("Введите текст.", "Enter text."))
+    if len(value) > limit:
+        raise Problem(
+            tr(
+                f"Слишком длинный текст. Максимум {limit} символов, получено {len(value)}.",
+                f"Text too long. Maximum {limit} characters, received {len(value)}.",
+            )
+        )
+    if any(0xD800 <= ord(char) <= 0xDFFF for char in value):
+        raise Problem(tr("Недопустимый символ в тексте.", "Invalid character in text."))
+    return value if value.strip() else ""
 
 
 def stamp():
     return int(time.time())
+
+
+def request_digest(data):
+    """Include the original destination even when a new chat later gets a session ID."""
+    fields = [data.get(k, "") for k in ("chat", "folder", "text", "model", "effort", "mode")]
+    fields.append(data.get("uploads", []))
+    return hashlib.sha256(json.dumps(fields, separators=(",", ":")).encode()).hexdigest()
 
 
 def public_question(data):
@@ -86,7 +112,13 @@ class Jobs:
         self.root = library.root
         self.inbox = self.root / "incoming"
         self.inbox.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.db = sqlite3.connect(self.root / "tasks.sqlite")
+        # Bound contention with maintenance tools on the single asyncio thread.
+        self.db = sqlite3.connect(self.root / "tasks.sqlite", timeout=0.1)
+        # Six active jobs can report progress in one loop iteration. Append the
+        # commits instead of rewriting the database pages and journal each time.
+        # Acknowledging a start still waits for the commit to reach storage.
+        self.db.execute("PRAGMA journal_mode=WAL").fetchone()
+        self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS job (id TEXT PRIMARY KEY, ts INTEGER, data TEXT NOT NULL)"
         )
@@ -96,59 +128,127 @@ class Jobs:
         self.db.commit()
         self.tasks, self.answers, self.steers = {}, {}, {}
         self.live = {}
+        self.pending = {}
         self.recent = OrderedDict()
         self.epoch = secrets.token_hex(8)
         self.changed = asyncio.Event()
         self.sending = asyncio.Lock()
-        for row in self.db.execute(
-            "SELECT data FROM job ORDER BY ts DESC, rowid DESC LIMIT 100"
-        ).fetchall():
-            job = json.loads(row[0])
-            if job["state"] in ACTIVE:
-                job.update(
-                    state="failed",
-                    ended=stamp(),
-                    phase=tr(
-                        "ПК перезапустился. Проверьте историю перед повтором.",
-                        "The PC restarted. Check the chat before resending.",
-                    ),
-                    question=None,
-                    steer=False,
-                )
-                self.save(job)
+        self._recover()
+        self.recent.clear()
         for row in self.db.execute("SELECT data FROM job ORDER BY ts DESC, rowid DESC LIMIT 28"):
             job = json.loads(row[0])
             self.recent[job["id"]] = self.compact(job)
         self.prune()
 
-    def prune(self):
-        for (uid,) in self.db.execute("SELECT id FROM upload WHERE ts<?", (stamp() - 86400,)).fetchall():
-            self.remove_upload(uid)
-        self.db.execute(
-            "DELETE FROM job WHERE ts<? AND id NOT IN (SELECT id FROM job ORDER BY ts DESC LIMIT 100)",
-            (stamp() - 30 * 86400,),
+    def _recover(self):
+        # A partial index keeps old three-column databases writable by both bridges.
+        # SQLite builds without JSON support fall back to a bounded scan.
+        try:
+            self.db.execute("SELECT json_extract('{}', '$.state')")
+        except sqlite3.OperationalError:
+            predicate = ""
+        else:
+            self.db.execute("CREATE INDEX IF NOT EXISTS job_active ON job(ts) WHERE " + ACTIVE_SQL)
+            predicate = " AND " + ACTIVE_SQL
+        after = 0
+        while True:
+            rows = self.db.execute(
+                "SELECT rowid, data FROM job WHERE rowid>?" + predicate + " ORDER BY rowid LIMIT 32",
+                (after,),
+            ).fetchall()
+            if not rows:
+                return
+            for after, raw in rows:
+                job = json.loads(raw)
+                if job["state"] in ACTIVE:
+                    job.update(
+                        state="failed",
+                        ended=stamp(),
+                        reason="restarted",
+                        phase=self._restart_message(),
+                        question=None,
+                        steer=False,
+                    )
+                    job.pop("recoverUploads", None)
+                    self.save(job)
+
+    @staticmethod
+    def _restart_message():
+        return tr(
+            "ПК перезапустился. Проверьте историю перед повтором.",
+            "The PC restarted. Check the chat before resending.",
         )
-        self.db.commit()
+
+    def _localized(self, job):
+        if job.get("reason") == "restarted":
+            return dict(job, phase=self._restart_message())
+        if job.get("reason") == "external_turn":
+            return dict(
+                job,
+                phase=tr(
+                    "Остановка не подтверждена. Проверьте ход в открытом чате Codex на ПК.",
+                    "Stop not confirmed. Check the turn in the open Codex chat on the PC.",
+                ),
+            )
+        if job.get("reason") == "check_queue":
+            return dict(
+                job,
+                phase=tr(
+                    "Проверьте очередь и историю в Codex на ПК перед повторной отправкой.",
+                    "Check the queue and history in Codex on the PC before resending.",
+                ),
+            )
+        return job
+
+    def prune(self):
+        used = {u for job in self.live.values() for u in job.get("recoverUploads", [])}
+        for (uid,) in self.db.execute("SELECT id FROM upload WHERE ts<?", (stamp() - 86400,)).fetchall():
+            if uid not in used:
+                self.remove_upload(uid)
+        protected = tuple(self.live.keys() | self.pending.keys())
+        extra = " AND id NOT IN (" + ",".join("?" * len(protected)) + ")" if protected else ""
+        with self.db:
+            self.db.execute(
+                "DELETE FROM job WHERE ts<? AND id NOT IN (SELECT id FROM job ORDER BY ts DESC LIMIT 100)"
+                + extra,
+                (stamp() - 30 * 86400, *protected),
+            )
 
     def uploaded(self, uid, name, size):
-        self.db.execute("INSERT INTO upload VALUES(?,?,?,?)", (uid, filename(name), size, stamp()))
-        self.db.commit()
+        with self.db:
+            self.db.execute("INSERT INTO upload VALUES(?,?,?,?)", (uid, filename(name), size, stamp()))
 
     def remove_upload(self, uid):
         if not KEY.fullmatch(uid):
             return
+        with self.db:
+            self.db.execute("DELETE FROM upload WHERE id=?", (uid,))
         (self.inbox / uid).unlink(missing_ok=True)
-        self.db.execute("DELETE FROM upload WHERE id=?", (uid,))
-        self.db.commit()
+
+    def _upload(self, uid):
+        row = self.db.execute("SELECT name,size,ts FROM upload WHERE id=?", (uid,)).fetchone()
+        if not row or row[2] < stamp() - 86400:
+            return None
+        path = self.inbox / uid
+        try:
+            return row if path.is_file() and path.stat().st_size == row[1] else None
+        except OSError:
+            return None
 
     def save(self, job):
         job["updated"] = stamp()
         job["revision"] = secrets.token_hex(6)
-        self.db.execute(
-            "INSERT INTO job VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
-            (job["id"], job["started"], json.dumps(job, ensure_ascii=False)),
-        )
-        self.db.commit()
+        with self.db:
+            self.db.execute(
+                "INSERT INTO job VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET "
+                "ts=excluded.ts, data=excluded.data",
+                # Recovery must be visible to sync before pruning, even for an old job.
+                (job["id"], job.get("ended") or job["started"], json.dumps(job, ensure_ascii=False)),
+            )
+        self.pending.pop(job["id"], None)
+        self._publish(job)
+
+    def _publish(self, job):
         self.recent[job["id"]] = self.compact(job)
         self.recent.move_to_end(job["id"], last=False)
         while len(self.recent) > 28:
@@ -157,26 +257,76 @@ class Jobs:
         self.changed.set()
         self.changed = asyncio.Event()
 
+    def _record(self, job):
+        """Only for already admitted jobs. A failed write must never replay a turn."""
+        try:
+            self.save(job)
+        except (sqlite3.Error, OSError) as exc:
+            if job["id"] not in self.pending:
+                logging.warning("Deferring job state write (%s)", type(exc).__name__)
+            self.pending[job["id"]] = job
+            self._publish(job)
+
+    def _flush(self):
+        for job in list(self.pending.values()):
+            try:
+                self.save(job)
+            except (sqlite3.Error, OSError):
+                break
+
     def find(self, key):
         if key in self.live:
             return self.live[key]
+        if key in self.pending:
+            return self.pending[key]
         row = self.db.execute("SELECT data FROM job WHERE id=?", (key,)).fetchone()
         return json.loads(row[0]) if row else None
+
+    def details(self, key):
+        job = self.find(key)
+        if not job:
+            return None
+        details = self._localized(job).copy()
+        details.pop("requestDigest", None)
+        uids = details.pop("recoverUploads", [])
+        if job.get("recoverable") and job["state"] == "failed":
+            available = []
+            for uid in uids:
+                row = self._upload(uid)
+                if row:
+                    available.append(dict(id=uid, name=row[0], size=row[1]))
+            details.update(recoverFiles=available, expired=len(available) < len(uids))
+        return details
 
     @staticmethod
     def compact(job):
         return {
             k: v
             for k, v in job.items()
-            if k not in ("logs", "changes", "result", "prompt", "files", "plan")
+            if k
+            not in (
+                "logs",
+                "changes",
+                "result",
+                "prompt",
+                "files",
+                "plan",
+                "recoverUploads",
+                "requestDigest",
+            )
         }
 
     async def sync(self, since, wait):
+        self._flush()
         if since == self.epoch and wait:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self.changed.wait(), 18)
         extra = [self.compact(j) for k, j in self.live.items() if k not in self.recent]
-        return dict(version=self.epoch, now=stamp(), jobs=extra + list(self.recent.values()))
+        return dict(
+            version=self.epoch,
+            now=stamp(),
+            jobs=[self._localized(j) for j in extra + list(self.recent.values())],
+        )
 
     async def start(self, data):
         async with self.sending:
@@ -185,17 +335,29 @@ class Jobs:
                 raise Problem(tr("Идентификатор запроса недействителен.", "Invalid request ID."))
             existing = self.find(key)
             if existing:
-                return self.compact(existing)
-            tid = data.get("chat") or ""
-            fid = data.get("folder") or ""
-            prompt = (data.get("text") or "").strip()
-            if len(prompt) > 80000:
+                # Rows written by older bridges can only be matched by ID. Never
+                # dispatch another turn for those IDs either.
+                if "requestDigest" in existing and existing["requestDigest"] != request_digest(data):
+                    raise Problem(
+                        tr(
+                            "С этим номером уже отправлен другой запрос. Проверьте историю.",
+                            "This request ID was already used for a different message. Check the chat.",
+                        ),
+                        409,
+                    )
+                return self._localized(self.compact(existing))
+            self._flush()
+            if self.pending:
                 raise Problem(
                     tr(
-                        "Слишком длинное сообщение. Прикрепите текст файлом.",
-                        "Long message. Attach the text as a file.",
-                    )
+                        "ПК не сохранил состояние задач. Проверьте свободное место и повторите.",
+                        "The PC could not save task status. Check free space and retry.",
+                    ),
+                    503,
                 )
+            tid = data.get("chat") or ""
+            fid = data.get("folder") or ""
+            prompt = checked_text(data, MAX_PROMPT)
             ids = data.get("uploads", [])
             if (
                 not isinstance(ids, list)
@@ -249,8 +411,8 @@ class Jobs:
                     )
             files, size = [], 0
             for uid in ids:
-                meta = self.db.execute("SELECT name,size FROM upload WHERE id=?", (uid,)).fetchone()
-                if not meta or not (self.inbox / uid).is_file():
+                meta = self._upload(uid)
+                if not meta:
                     raise Problem(
                         tr(
                             "Срок хранения вложения истёк. Выберите его заново.",
@@ -282,14 +444,55 @@ class Jobs:
                 changes=[],
                 steer=False,
                 files=[],
+                recoverUploads=list(ids),
+                requestDigest=request_digest(data),
             )
+            # This commit is the idempotency boundary. Nothing is live or dispatched
+            # until a replay can find the request after a crash.
+            try:
+                self.save(job)
+            except (sqlite3.Error, OSError) as exc:
+                raise Problem(
+                    tr(
+                        "ПК не сохранил запрос. Проверьте свободное место и повторите.",
+                        "The PC could not save the request. Check free space and retry.",
+                    ),
+                    503,
+                ) from exc
             self.live[key] = job
-            self.save(job)
-            self.tasks[key] = asyncio.create_task(
-                self.run(job, dest, files, dict(model=model, effort=effort, mode=mode))
-            )
+            work = self.run(job, dest, files, dict(model=model, effort=effort, mode=mode))
+            try:
+                task = asyncio.create_task(work)
+            except Exception:
+                work.close()
+                job.update(
+                    state="failed",
+                    recoverable=True,
+                    phase=tr("Не удалось запустить задачу.", "Could not start the task."),
+                )
+                self._finish(job)
+                return self.compact(job)
+            self.tasks[key] = task
+            task.add_done_callback(lambda t: self._cancelled_before_start(t, job))
             await asyncio.sleep(0)
             return self.compact(job)
+
+    def _cancelled_before_start(self, task, job):
+        if task.cancelled() and self.tasks.get(job["id"]) is task:
+            job.update(state="stopped", phase=tr("Задача остановлена", "Task stopped"))
+            self._finish(job)
+
+    def _finish(self, job):
+        key = job["id"]
+        job.update(ended=stamp(), question=None, steer=False)
+        try:
+            self._record(job)
+        finally:
+            self.answers.pop(key, None)
+            self.tasks.pop(key, None)
+            self.steers.pop(key, None)
+            self.live.pop(key, None)
+            self.lib.invalidate(job["chat"])
 
     async def control(self, job, data):
         q = public_question(data)
@@ -302,7 +505,7 @@ class Jobs:
             if q["approval"]
             else tr("Нужен ваш ответ", "Reply needed"),
         )
-        self.save(job)
+        self._record(job)
         try:
             async with asyncio.timeout(3600):
                 return await future
@@ -312,8 +515,10 @@ class Jobs:
             raise Problem(tr("Время ожидания ответа истекло.", "Timed out waiting for an answer."))
         finally:
             self.answers.pop(job["id"], None)
-            job.update(question=None, state="run", phase=tr("Продолжаю работу", "Resuming work"))
-            self.save(job)
+            job.update(question=None)
+            if job["state"] != "stopping":
+                job.update(state="run", phase=tr("Продолжаю работу", "Resuming work"))
+                self._record(job)
 
     def answer(self, data):
         key = data.get("id")
@@ -327,7 +532,7 @@ class Jobs:
         elif (
             q["custom"] and not q["approval"] and isinstance(data.get("text"), str) and data["text"].strip()
         ):
-            answer = data["text"].strip()[:12000]
+            answer = checked_text(data, MAX_ANSWER)
         else:
             raise Problem(tr("Выберите ответ из списка.", "Choose an answer from the list."))
         future.set_result(answer)
@@ -339,15 +544,15 @@ class Jobs:
         if not task or not job or task.done() or job["state"] not in ACTIVE:
             raise Problem(tr("Эта задача уже завершена.", "This task has finished."), 409)
         if not task.cancelling():
-            job.update(state="stopping", phase=tr("Останавливаю задачу", "Stopping task"))
-            self.save(job)
             task.cancel()
+            job.update(state="stopping", question=None, phase=tr("Останавливаю задачу", "Stopping task"))
+            self._record(job)
         return dict(ok=True)
 
     async def steer(self, data):
         job = self.live.get(data.get("id"))
-        text = (data.get("text") or "").strip()
-        if not job or job["state"] != "run" or not job["steer"] or not text or len(text) > 16000:
+        text = checked_text(data, MAX_FOLLOW_UP)
+        if not job or job["state"] != "run" or not job["steer"] or not text:
             raise Problem(
                 tr(
                     "Сейчас уточнение недоступно. Проверьте состояние задачи.",
@@ -365,7 +570,7 @@ class Jobs:
         if job["phase"] == label or job["state"] != "run":
             return
         job.update(phase=label, logs=(job["logs"] + [dict(at=stamp(), text=label)])[-48:])
-        self.save(job)
+        self._record(job)
 
     async def run(self, job, dest, files, prefs):
         key = job["id"]
@@ -373,14 +578,19 @@ class Jobs:
 
         async def event(kind, value):
             if kind == "session":
+                job.pop("recoverUploads", None)
                 job["chat"] = value
                 if not original:
                     self.lib.remember(value, job["title"], job["folder"], job["model"], job["effort"])
                 self.lib.personal(value, prefs)
-                self.save(job)
+                self._record(job)
+            elif kind == "turn_id":
+                job["turnId"] = value
+                self.lib.invalidate(job["chat"])
+                self._record(job)
             elif kind == "settings":
                 job.update(model=value.get("model") or "", effort=value.get("effort") or "")
-                self.save(job)
+                self._record(job)
             elif kind == "progress":
                 self.progress(job, value)
             elif kind == "control":
@@ -390,13 +600,13 @@ class Jobs:
             if kind == "turn":
                 self.steers[key] = value
                 job["steer"] = True
-                self.save(job)
+                self._record(job)
             elif kind == "plan":
                 job["plan"] = [
                     dict(step=clean(s.get("step"), 300), status=clean(s.get("status"), 24))
                     for s in value[:32]
                 ]
-                self.save(job)
+                self._record(job)
             elif kind == "activity":
                 info = detail(value)
                 if info.get("changes"):
@@ -457,15 +667,26 @@ class Jobs:
                     )
                 )
                 job.update(state="done", phase=phase, result=message[:120000])
+                job.pop("recoverUploads", None)
                 for uid, _ in files:
-                    self.remove_upload(uid)
+                    # The turn has completed. Cleanup can be retried by pruning.
+                    with contextlib.suppress(sqlite3.Error, OSError):
+                        self.remove_upload(uid)
         except asyncio.CancelledError:
             job.update(state="stopped", phase=tr("Задача остановлена", "Task stopped"))
+        except (CheckQueue, ExternalTurn) as exc:
+            job.update(
+                state="failed",
+                recoverable=False,
+                reason="external_turn" if isinstance(exc, ExternalTurn) else "check_queue",
+            )
+            job["phase"] = self._localized(job)["phase"]
         except Exception as exc:
             logging.warning("Droid turn failed (%s)", type(exc).__name__)
             reason = clean(str(exc), 520) if isinstance(exc, (Problem, RpcError, ValueError)) else ""
             job.update(
                 state="failed",
+                recoverable="recoverUploads" in job,
                 phase=reason
                 or tr(
                     "Не удалось завершить запрос. Проверьте историю чата.",
@@ -473,17 +694,13 @@ class Jobs:
                 ),
             )
         finally:
-            job.update(ended=stamp(), question=None, steer=False)
-            self.save(job)
-            self.lib.invalidate(job["chat"])
-            self.answers.pop(key, None)
-            self.tasks.pop(key, None)
-            self.steers.pop(key, None)
-            self.live.pop(key, None)
+            self._finish(job)
 
     async def close(self):
         tasks = list(self.tasks.values())
         for t in tasks:
-            t.cancel()
+            if not t.cancelling():
+                t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        self._flush()
         self.db.close()

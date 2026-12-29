@@ -3,6 +3,7 @@ package io.github.codexdroid;
 import static io.github.codexdroid.DroidApp.str;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
@@ -11,12 +12,13 @@ import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.crypto.*;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.net.ssl.*;
 import org.json.*;
 
-final class Api {
+final class Api implements DraftStore.Cache {
   static JSONObject obj(Object... pairs) {
     try {
       JSONObject value = new JSONObject();
@@ -53,7 +55,7 @@ final class Api {
 
   static String explain(Exception e) {
     if (e instanceof Error) return e.getMessage();
-    if (e instanceof SSLException) return str(R.string.cannot_verify_this_pc_check);
+    if (TransferPolicy.identityFailure(e)) return str(R.string.cannot_verify_this_pc_check);
     if (e instanceof SocketTimeoutException) return str(R.string.the_pc_timed_out_refresh);
     if (e instanceof FileNotFoundException || e instanceof SecurityException)
       return str(R.string.file_unavailable_select_it_again);
@@ -64,7 +66,10 @@ final class Api {
   private final Context context;
   private final Wire wire = new Wire(this);
   volatile boolean mobile;
+  volatile int block;
   private volatile Peer peer;
+  volatile int routeVersion;
+  private volatile HttpsURLConnection poll;
   volatile Demo demo;
   volatile boolean pairing;
 
@@ -79,7 +84,10 @@ final class Api {
 
   Api(Context c) {
     context = c;
-    mobile = c.getSharedPreferences("settings", Context.MODE_PRIVATE).getBoolean("mobile", true);
+    SharedPreferences settings = c.getSharedPreferences("settings", Context.MODE_PRIVATE);
+    mobile = settings.getBoolean("mobile", true);
+    int savedBlock = settings.getInt("blockSize", Wire.NORMAL);
+    block = savedBlock == Wire.BLOCK || savedBlock == Wire.SMALL ? savedBlock : Wire.NORMAL;
     cache = new File(c.getNoBackupFilesDir(), "box");
     cache.mkdirs();
   }
@@ -132,16 +140,26 @@ final class Api {
     }
   }
 
-  synchronized String get(String tag) {
+  @Override
+  public void write(String tag, String data) throws Exception {
+    put(tag, data);
+  }
+
+  @Override
+  public synchronized String read(String tag) throws Exception {
+    AtomicFile f = new AtomicFile(location(tag));
+    if (!f.getBaseFile().exists() && !new File(f.getBaseFile() + ".bak").exists()) return "";
+    byte[] data = f.readFully();
+    Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+    cipher.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(128, data, 0, 12));
+    cipher.updateAAD(tag.getBytes(StandardCharsets.UTF_8));
+    return new String(cipher.doFinal(data, 12, data.length - 12), StandardCharsets.UTF_8);
+  }
+
+  String get(String tag) {
     if (demo != null) return "";
     try {
-      AtomicFile f = new AtomicFile(location(tag));
-      if (!f.getBaseFile().exists()) return "";
-      byte[] data = f.readFully();
-      Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-      cipher.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(128, data, 0, 12));
-      cipher.updateAAD(tag.getBytes(StandardCharsets.UTF_8));
-      return new String(cipher.doFinal(data, 12, data.length - 12), StandardCharsets.UTF_8);
+      return read(tag);
     } catch (Exception e) {
       return "";
     }
@@ -207,13 +225,67 @@ final class Api {
     }
   }
 
+  /** Re-route a paired installation without erasing its drafts or rotating the phone credential. */
+  JSONObject changeAddress(String address, AtomicBoolean closed) throws Exception {
+    Peer previous = peer;
+    String secret = token;
+    if (previous == null || secret.isEmpty() || demo != null || closed.get())
+      throw new Error(409, str(R.string.connect_this_phone_first));
+    JSONObject info = Peer.inspect(address);
+    Peer candidate = Peer.load(info);
+    // The unauthenticated probe transmits no HTTP data. Only the original PC
+    // key may move this phone to another TLS name, even if a DNS entry changes.
+    if (!previous.samePC(candidate)) throw new Error(409, str(R.string.different_pc));
+    if (closed.get() || previous != peer || !secret.equals(token))
+      throw new Error(409, str(R.string.route_not_confirmed));
+    HttpsURLConnection c = candidate.open("sync");
+    JSONObject snapshot;
+    try {
+      c.setInstanceFollowRedirects(false);
+      c.setUseCaches(false);
+      c.setConnectTimeout(10000);
+      c.setReadTimeout(15000);
+      c.setRequestMethod("POST");
+      c.setRequestProperty("Accept-Language", DroidApp.locale().getLanguage());
+      c.setRequestProperty("Content-Type", "application/json");
+      c.setRequestProperty("Authorization", "Bearer " + secret);
+      c.setDoOutput(true);
+      c.setFixedLengthStreamingMode(2);
+      try (OutputStream out = c.getOutputStream()) {
+        out.write(new byte[] {'{', '}'});
+      }
+      if (c.getResponseCode() != 200) throw new Error(409, str(R.string.route_not_confirmed));
+      snapshot = new JSONObject(read(c.getInputStream(), Wire.JSON_LIMIT));
+      if (snapshot.optJSONArray("jobs") == null || !snapshot.has("version"))
+        throw new Error(409, str(R.string.route_not_confirmed));
+    } finally {
+      c.disconnect();
+    }
+    HttpsURLConnection oldPoll;
+    synchronized (this) {
+      if (previous != peer || !secret.equals(token) || demo != null || closed.get())
+        throw new Error(409, str(R.string.route_not_confirmed));
+      put(
+          "device",
+          obj("address", candidate.address, "cert", info.getString("cert"), "token", secret)
+              .toString());
+      oldPoll = poll;
+      peer = candidate;
+      routeVersion++;
+    }
+    // Let the watcher start a new long poll immediately at the verified address.
+    if (oldPoll != null) oldPoll.disconnect();
+    return snapshot;
+  }
+
   HttpsURLConnection connect(String op) throws Exception {
     Peer current = peer;
-    if (current == null || demo != null)
+    String secret = token;
+    if (current == null || current != peer || demo != null)
       throw new Error(401, str(R.string.connect_this_phone_first));
     HttpsURLConnection c = current.open(op);
     c.setRequestMethod("POST");
-    c.setRequestProperty("Accept-Language", java.util.Locale.getDefault().getLanguage());
+    c.setRequestProperty("Accept-Language", DroidApp.locale().getLanguage());
     c.setDoOutput(true);
     c.setInstanceFollowRedirects(false);
     c.setUseCaches(false);
@@ -225,16 +297,28 @@ final class Api {
     if (mobile || op.equals("packet") || op.equals("part")) {
       c.setRequestProperty("Connection", "close");
       c.setRequestProperty("X-Droid-Mobile", "1");
+      c.setRequestProperty(Wire.BLOCK_HEADER, Integer.toString(block));
     }
     c.setRequestProperty("User-Agent", "Droid/1 Android");
     if (!"pair".equals(op)) {
-      if (token.isEmpty()) throw new Error(401, str(R.string.connect_this_phone_first));
-      c.setRequestProperty("Authorization", "Bearer " + token);
+      if (secret.isEmpty()) throw new Error(401, str(R.string.connect_this_phone_first));
+      c.setRequestProperty("Authorization", "Bearer " + secret);
     }
     return c;
   }
 
   static long copy(InputStream src, OutputStream target, long limit, MessageDigest digest)
+      throws Exception {
+    return copy(src, target, limit, digest, null, -1);
+  }
+
+  static long copy(
+      InputStream src,
+      OutputStream target,
+      long limit,
+      MessageDigest digest,
+      Wire.Progress progress,
+      long expected)
       throws Exception {
     byte[] buf = new byte[32768];
     long size = 0;
@@ -244,6 +328,7 @@ final class Api {
       if (size > limit) throw new Error(413, str(R.string.file_too_large));
       if (digest != null) digest.update(buf, 0, n);
       target.write(buf, 0, n);
+      if (progress != null && size < expected) progress.update(size, expected);
     }
     return size;
   }
@@ -289,10 +374,16 @@ final class Api {
     Demo sandbox = demo;
     if (sandbox != null) return sandbox.call(op, data);
     HttpsURLConnection c = connect(op);
+    if ("sync".equals(op) && data.optBoolean("wait")) poll = c;
     try {
       post(c, data);
       return wire.response(c);
+    } catch (Error error) {
+      if ("home".equals(op) && error.status == 413)
+        throw new Error(413, str(R.string.large_library));
+      throw error;
     } finally {
+      if (poll == c) poll = null;
       c.disconnect();
     }
   }
@@ -316,13 +407,6 @@ final class Api {
     }
   }
 
-  void download(JSONObject data, Uri destination, Wire.Progress progress) throws Exception {
-    try (OutputStream out = context.getContentResolver().openOutputStream(destination, "wt")) {
-      if (out == null) throw new FileNotFoundException();
-      download(data, out, false, progress);
-    }
-  }
-
   void download(JSONObject data, OutputStream out, boolean apk, Wire.Progress progress)
       throws Exception {
     if (mobile) {
@@ -339,9 +423,8 @@ final class Api {
           digest.update(
               (data.getString("chat") + "\0" + data.getString("name") + "\0")
                   .getBytes(StandardCharsets.UTF_8));
-        long size = copy(in, out, 52L * 1024 * 1024, digest);
-        if (expected >= 0 && expected != size)
-          throw new Error(500, str(R.string.incomplete_download));
+        long size = copy(in, out, 52L * 1024 * 1024, digest, progress, expected);
+        if (expected != size) throw new Error(500, str(R.string.incomplete_download));
         String actual = hex(digest.digest());
         if (apk
             ? !actual.equals(data.optString("sha256"))

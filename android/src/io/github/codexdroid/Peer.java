@@ -14,39 +14,30 @@ import java.util.Locale;
 import javax.net.ssl.*;
 import org.json.JSONObject;
 
-/** One IPv4 address and one explicitly verified PC certificate per installation. */
+/** A pinned self-signed PC certificate for an explicit Android address. */
 final class Peer {
   final String address;
+  private final Endpoint endpoint;
   private final SSLSocketFactory factory;
+  private final PublicKey key;
 
-  private Peer(String address, SSLSocketFactory factory) {
-    this.address = address;
+  private Peer(Endpoint endpoint, SSLSocketFactory factory, PublicKey key) {
+    this.endpoint = endpoint;
+    address = endpoint.address;
     this.factory = factory;
+    this.key = key;
   }
 
-  static String normalize(String value) throws Api.Error {
-    String[] parts = value.trim().split(":", -1);
-    String[] octets = parts[0].split("\\.", -1);
-    if (parts.length <= 2 && octets.length == 4) {
-      for (String part : octets) {
-        if (!part.matches("0|[1-9][0-9]{0,2}") || Integer.parseInt(part) > 255)
-          throw new Api.Error(400, str(R.string.invalid_pc_ip));
-      }
-      int a = Integer.parseInt(octets[0]);
-      int b = Integer.parseInt(octets[1]);
-      boolean local =
-          a == 10
-              || a == 127
-              || (a == 172 && b >= 16 && b <= 31)
-              || (a == 192 && b == 168)
-              || (a == 100 && b >= 64 && b < 128);
-      String p = parts.length == 2 ? parts[1] : "18765";
-      if (local
-          && p.matches("[1-9][0-9]{3,4}")
-          && Integer.parseInt(p) >= 1024
-          && Integer.parseInt(p) <= 65535) return parts[0] + ":" + p;
+  private static Endpoint parse(String value) throws Api.Error {
+    try {
+      return Endpoint.parse(value);
+    } catch (IllegalArgumentException ex) {
+      throw new Api.Error(400, str(R.string.invalid_pc_address));
     }
-    throw new Api.Error(400, str(R.string.invalid_pc_address));
+  }
+
+  boolean samePC(Peer other) {
+    return MessageDigest.isEqual(key.getEncoded(), other.key.getEncoded());
   }
 
   // The first handshake is deliberately rejected. No HTTP, code or device
@@ -71,13 +62,12 @@ final class Peer {
   }
 
   static JSONObject inspect(String value) throws Exception {
-    String address = normalize(value);
-    String[] pair = address.split(":");
+    Endpoint endpoint = parse(value);
     Probe probe = new Probe();
     SSLContext ctx = SSLContext.getInstance("TLS");
     ctx.init(null, new TrustManager[] {probe}, null);
     try (SSLSocket socket = (SSLSocket) ctx.getSocketFactory().createSocket()) {
-      socket.connect(new InetSocketAddress(pair[0], Integer.parseInt(pair[1])), 6500);
+      socket.connect(new InetSocketAddress(endpoint.host, endpoint.port), 6500);
       socket.setSoTimeout(7000);
       try {
         socket.startHandshake();
@@ -96,7 +86,7 @@ final class Peer {
     }
     return Api.obj(
         "address",
-        address,
+        endpoint.address,
         "cert",
         Base64.encodeToString(der, Base64.NO_WRAP),
         "fingerprint",
@@ -104,7 +94,7 @@ final class Peer {
   }
 
   static Peer load(JSONObject info) throws Exception {
-    String address = normalize(info.getString("address"));
+    Endpoint endpoint = parse(info.getString("address"));
     byte[] der = Base64.decode(info.getString("cert"), Base64.NO_WRAP);
     X509Certificate leaf =
         (X509Certificate)
@@ -121,14 +111,14 @@ final class Peer {
     trust.init(onlyPC);
     SSLContext ctx = SSLContext.getInstance("TLS");
     ctx.init(null, trust.getTrustManagers(), null);
-    return new Peer(address, ctx.getSocketFactory());
+    return new Peer(endpoint, ctx.getSocketFactory(), leaf.getPublicKey());
   }
 
   HttpsURLConnection open(String op) throws IOException {
-    URL url = new URL("https://" + address + "/v1/" + op);
+    URL url = new URL("https://" + endpoint.authority + "/v1/" + op);
     HttpsURLConnection c = (HttpsURLConnection) url.openConnection(Proxy.NO_PROXY);
     c.setSSLSocketFactory(factory);
-    // Keep the system hostname verifier, including IP subjectAlternativeName validation.
+    // Keep the system hostname verifier, including IP and DNS subjectAlternativeName checks.
     return c;
   }
 }

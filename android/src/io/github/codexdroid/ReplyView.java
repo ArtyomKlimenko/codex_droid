@@ -51,7 +51,7 @@ final class ReplyView extends LinearLayout implements Markdown.Output {
     gap();
     LinearLayout box = ui.add(this, ui.col(), MATCH, WRAP);
     box.setBackground(ui.bg(PANEL, 13));
-    LinearLayout tools = ui.add(box, ui.row(), MATCH, 40);
+    LinearLayout tools = ui.add(box, ui.row(), MATCH, 48);
     ui.pad(tools, 12, 0, 0, 0);
     CharSequence formatted = TextBar.style(source, false);
     String title =
@@ -89,7 +89,7 @@ final class ReplyView extends LinearLayout implements Markdown.Output {
                     48);
               }),
           MATCH,
-          44);
+          48);
     }
   }
 
@@ -120,7 +120,7 @@ final class ReplyView extends LinearLayout implements Markdown.Output {
     int count = rows.size() - 1;
     String label = ui.getString(R.string.expand_table, count, alignment.length);
     TextView expand = ui.add(tools, ui.text(label, 13, MINT, true), 0, WRAP, 1);
-    expand.setMinHeight(ui.dp(44));
+    expand.setMinHeight(ui.dp(48));
     ui.pad(expand, 10, 0, 8, 0);
     ui.touch(
         expand,

@@ -23,6 +23,14 @@ class RpcError(RuntimeError):
     pass
 
 
+class ExternalTurn(RpcError):
+    """The desktop owns this turn and its interruption wasn't confirmed."""
+
+
+class CheckQueue(RpcError):
+    """Reconcile the desktop queue or history before trying to send again."""
+
+
 class _Rpc:
     def __init__(self, process=None, websocket=None):
         self.process = process
@@ -373,7 +381,14 @@ def _history_turn(turn, items, *, include_images=False):
             identity = uuid.UUID(turn["id"])
             if identity.version == 7:
                 started = (identity.int >> 80) / 1000
-    return started, _history_messages(items, include_images=include_images)
+    messages = _history_messages(items, include_images=include_images)
+    if include_images:
+        # Preserve the text-only adapter API. The phone needs a stable turn identity
+        # for reconciling its in-flight prompt with history after a steer.
+        messages = [
+            (*item, turn["id"]) if isinstance(item, tuple) else (item, [], turn["id"]) for item in messages
+        ]
+    return started, messages
 
 
 async def _legacy_history_turns(rpc, chat_id, cursor, *, include_images=False):
@@ -449,15 +464,18 @@ def _writer_held(chat_id):
     return False
 
 
-async def _in_queue(rpc, chat_id, queue_id):
+async def _queue_position(rpc, chat_id, queue_id):
     cursor = None
+    offset = 0
     while True:
         page = await rpc.call("thread/queue/list", {"threadId": chat_id, "limit": 100, "cursor": cursor})
-        if any(entry["id"] == queue_id for entry in page["data"]):
-            return True
+        for i, entry in enumerate(page["data"]):
+            if entry["id"] == queue_id:
+                return offset + i
+        offset += len(page["data"])
         cursor = page.get("nextCursor")
         if not cursor:
-            return False
+            return None
 
 
 async def _resume(rpc, chat_id):
@@ -743,9 +761,10 @@ class CodexAdapter:
             if details:
                 # Another desktop process can own a live thread which is "notLoaded" here.
                 # Only query held locks and fetch no message bodies. Idle windows also hold locks.
-                for chat in chats:
-                    if not chat["active"] and not _writer_held(chat["id"]):
-                        continue
+                busy = await asyncio.to_thread(
+                    lambda: [chat for chat in chats if chat["active"] or _writer_held(chat["id"])]
+                )
+                for chat in busy:
                     try:
                         page = await rpc.call(
                             "thread/turns/list",
@@ -943,6 +962,7 @@ class CodexAdapter:
             try:
                 result = await asyncio.shield(start)
                 turn_id = rpc.own_turn = result["turn"]["id"]
+                await on_event("turn_id", turn_id)
                 if observer:
 
                     async def steer(text):
@@ -1063,6 +1083,7 @@ class CodexAdapter:
         previous = None
         missing_since = None
         owns_recovered_thread = False
+        recovery = None
         writer_missing = False
         try:
             result = await asyncio.shield(enqueue)
@@ -1079,6 +1100,7 @@ class CodexAdapter:
                     if not any(item.get("clientId") == client_id for item in turn["items"]):
                         continue
                     if turn_id is None:
+                        await on_event("turn_id", turn["id"])
                         # The owner can change its settings while our message is queued.
                         # A separate writer exposes its persisted settings through thread/read.
                         try:
@@ -1129,30 +1151,54 @@ class CodexAdapter:
                         previous = status
                     break
                 else:
-                    if not await _in_queue(rpc, chat_id, queue_id):
+                    position = await _queue_position(rpc, chat_id, queue_id)
+                    if position is None:
                         # The owner dequeues just before persisting the first user item.
                         if missing_since is None:
                             missing_since = time.monotonic()
                         elif time.monotonic() - missing_since > 8:
-                            raise RpcError(
+                            raise CheckQueue(
                                 tr(
                                     "Сообщение исчезло из очереди Codex до начала хода.",
                                     "The message left the queue before the turn started.",
                                 )
                             )
-                    elif not owns_recovered_thread and _writer_held(chat_id) is False:
+                    elif not owns_recovered_thread and not await asyncio.to_thread(_writer_held, chat_id):
                         try:
-                            await _resume(rpc, chat_id)
+                            resumed = await _resume(rpc, chat_id)
                         except RpcError as exc:
                             if "active writer" not in str(exc).lower():
                                 raise
                         else:
                             owns_recovered_thread = True
                             rpc.on_event = on_event
+                            # A new owner can resume an idle thread without consuming its queue.
+                            # Start only our persisted submission, never a new message or another
+                            # person's entry. Recheck after acquiring the writer lock.
+                            if resumed["thread"]["status"]["type"] == "idle":
+                                position = await _queue_position(rpc, chat_id, queue_id)
+                                if position is None:
+                                    continue
+                                if position:
+                                    raise CheckQueue("An earlier message is still queued on the PC.")
+                                recovery = asyncio.create_task(
+                                    rpc.call(
+                                        "thread/queue/start",
+                                        {"threadId": chat_id, "queuedSubmissionId": queue_id},
+                                    )
+                                )
+                                try:
+                                    started = await asyncio.shield(recovery)
+                                except RpcError as exc:
+                                    raise CheckQueue("Check the queue on the PC before resending.") from exc
+                                rpc.own_turn = started["turn"]["id"]
+                                continue
                 await asyncio.sleep(2)
         except asyncio.CancelledError:
             result = await enqueue
             queue_id = result["queuedSubmission"]["id"]
+            if recovery is not None:
+                turn_id = (await recovery)["turn"]["id"]
             result = await rpc.call(
                 "thread/queue/delete", {"threadId": chat_id, "queuedSubmissionId": queue_id}
             )
@@ -1165,7 +1211,7 @@ class CodexAdapter:
                     pass
                 else:
                     raise
-            raise RpcError(
+            raise ExternalTurn(
                 tr(
                     "Слежение остановлено. Сообщение уже забрал Codex на ПК. Остановить этот ход можно в открытом чате Codex.",
                     "Stopped watching. The PC picked up this message. Stop the turn in the open Codex chat.",

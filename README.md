@@ -17,7 +17,7 @@ Android 9+ &nbsp; · &nbsp; Native Java &nbsp; · &nbsp; English and Russian &nb
 
 </div>
 
-Codex Droid is an independent, self-hosted Android companion for [OpenAI Codex](https://developers.openai.com/codex/cli/). The APK is about **177 KiB**. It uses Android Views, paged history and small file transfers. Your computer runs Codex, processes images and handles optional dictation.
+Codex Droid is an independent, self-hosted Android companion for [OpenAI Codex](https://developers.openai.com/codex/cli/). The APK is under **250 KiB**. It uses Android Views, paged history and small file transfers. Your computer runs Codex, processes images and handles optional dictation.
 
 **Try it first.** Install the APK and tap **Try offline demo**. Open the weekly forecast chat and pick a layout. All examples are fictional, run in memory and disappear when you leave the demo. No computer, account or network is needed for this preview.
 
@@ -27,17 +27,23 @@ Codex Droid is an independent, self-hosted Android companion for [OpenAI Codex](
 
 **Already on 1.0.0 or 1.1.0?** These versions check the paired PC. Use the [one-time command in the 1.2.0 release notes](https://github.com/ArtyomKlimenko/codex_droid/releases/tag/v1.2.0) to offer the upgrade from your computer. Keep your existing bridge and pairing. [Update details](docs/SETUP.md#updating)
 
+## Connect over mobile data
+
+**[Remote access guide](docs/REMOTE.en.md)** · With 1.3.0 you can use the same address at home and on the go. Connect Tailscale on both devices and run `codex-droid --tailscale`. If you already manage a VPS, the guide also covers an optional TCP relay with a reverse SSH tunnel and no phone VPN.
+
+To move an existing pairing, upgrade both components and use **More → Change PC address**. Android checks the original PC key before saving the new address. Favorites and drafts stay on the phone.
+
 ## Quick start
 
-For real tasks, use your own computer with Codex CLI, Python 3.11+ and [pipx](https://pipx.pypa.io/stable/installation/). The bridge is tested on Linux. It uses POSIX APIs. Native Windows is not supported. Use a trusted Wi-Fi network or a private network that connects your devices.
+For real tasks, use your own computer with Codex CLI, Python 3.11+ and [pipx](https://pipx.pypa.io/stable/installation/). The bridge is tested on Linux. It uses POSIX APIs. Native Windows is not supported. Choose home Wi-Fi, Tailscale or your own TCP relay.
 
-1. **On your computer**, [install Codex CLI](https://developers.openai.com/codex/cli/), sign in with `codex login` and check that `codex` works. Install the bridge from this release.
+1. **On your computer**, [install Codex CLI](https://developers.openai.com/codex/cli/), sign in with `codex login` and check that `codex` works. Install the bridge from this release. When upgrading, let active jobs finish, stop the bridge and add `--force`. From a source checkout, use `pipx install .`.
 
    ```bash
-   pipx install "https://github.com/ArtyomKlimenko/codex_droid/releases/download/v1.2.0/codex_droid-1.2.0-py3-none-any.whl"
+   pipx install "https://github.com/ArtyomKlimenko/codex_droid/releases/download/v1.3.0/codex_droid-1.3.0-py3-none-any.whl"
    ```
 
-2. In your project directory, run `codex-droid`. Choose the computer's private IPv4 address when prompted. Keep the terminal open. To specify the address directly, run `codex-droid --host 192.168.1.5` using **your** PC's address.
+2. For home Wi-Fi, run `codex-droid` in your project directory. Choose the computer's private IPv4 address when prompted. Keep the terminal open. To specify the address directly, run `codex-droid --host 192.168.1.5` using **your** PC's address.
 3. **On the phone**, install [Codex-Droid.apk](https://github.com/ArtyomKlimenko/codex_droid/releases/latest/download/Codex-Droid.apk) from [Releases](https://github.com/ArtyomKlimenko/codex_droid/releases). Enter the address printed by the bridge and tap **Check address**.
 4. **Compare all five fingerprint groups** on the phone and computer. Stop if any differ. If they match, enter the ten-digit code from the terminal within five minutes.
 5. Open **Folders** to resume a chat, or tap **New**. Keep the computer awake and the bridge running.

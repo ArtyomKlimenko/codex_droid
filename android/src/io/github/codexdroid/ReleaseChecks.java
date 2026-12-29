@@ -15,7 +15,7 @@ import org.json.*;
 final class ReleaseChecks {
   static final String OPEN = "io.github.codexdroid.UPDATES";
   private static final String CHANNEL = "updates";
-  private static final int NOTICE = 9;
+  static final int NOTICE = 9;
   private static final long INTERVAL = TimeUnit.HOURS.toMillis(12);
   private static final long RETRY = TimeUnit.MINUTES.toMillis(30);
   private final DroidApp app;

@@ -20,9 +20,13 @@ final class ReplyTable extends HorizontalScrollView {
   private final int[] alignment, widths, pageForColumn;
   private final LinearLayout grid;
   private final ListView list;
+  private final Rows bodyRows = new Rows();
   private Ink previous, next;
   private int viewport, pageWidth, pages, column;
   private boolean flung, resizing;
+  private int anchorRow, anchorTop;
+  private boolean atEnd, restoreRow;
+  private final Runnable restore = () -> restorePosition();
 
   ReplyTable(Ui ui, int fontSize, List<String[]> rows, String[] dividers, ReplyTable preview) {
     super(ui);
@@ -93,6 +97,7 @@ final class ReplyTable extends HorizontalScrollView {
   }
 
   private void updateNavigation() {
+    if (previous == null || next == null) return;
     previous.setEnabled(getScrollX() > 0);
     next.setEnabled(getScrollX() < (pages - 1) * pageWidth);
     previous.setAlpha(previous.isEnabled() ? 1f : .32f);
@@ -127,6 +132,14 @@ final class ReplyTable extends HorizontalScrollView {
   protected void onMeasure(int widthSpec, int heightSpec) {
     int width = MeasureSpec.getSize(widthSpec);
     if (viewport != width && width > 0) {
+      // Android can run several measure passes before committing one rotation.
+      // Capture the original viewport once, while the old row heights are valid.
+      if (list != null && !restoreRow && list.getChildCount() != 0) {
+        anchorRow = Math.max(0, list.getFirstVisiblePosition());
+        anchorTop = list.getChildAt(0).getTop() - list.getPaddingTop();
+        atEnd = (anchorRow > 0 || anchorTop < 0) && !list.canScrollVertically(1);
+        restoreRow = true;
+      }
       resizing = true;
       viewport = width;
       measureColumns();
@@ -134,24 +147,20 @@ final class ReplyTable extends HorizontalScrollView {
       post(
           () -> {
             int visibility = pages > 1 ? VISIBLE : GONE;
-            previous.setVisibility(visibility);
-            next.setVisibility(visibility);
+            if (previous != null) previous.setVisibility(visibility);
+            if (next != null) next.setVisibility(visibility);
           });
-      boolean hasRows = list != null && list.getChildCount() != 0;
-      int first = hasRows ? list.getFirstVisiblePosition() : 0;
-      int top = hasRows ? list.getChildAt(0).getTop() : 0;
-      boolean atEnd = hasRows && first > 0 && !list.canScrollVertically(1);
-      grid.removeAllViews();
-      ui.add(grid, row(0, null), WRAP, WRAP);
+      if (grid.getChildCount() == 0) ui.add(grid, row(0, null), WRAP, WRAP);
+      else row(0, (LinearLayout) grid.getChildAt(0));
       if (list == null) {
-        for (int i = 1; i < rows.size() && i <= PREVIEW_ROWS; i++)
-          ui.add(grid, row(i, null), MATCH, WRAP);
-      } else {
+        for (int i = 1; i < rows.size() && i <= PREVIEW_ROWS; i++) {
+          if (grid.getChildCount() <= i) ui.add(grid, row(i, null), MATCH, WRAP);
+          else row(i, (LinearLayout) grid.getChildAt(i));
+        }
+      } else if (list.getAdapter() == null) {
         ui.add(grid, list, MATCH, 0, 1);
-        list.setAdapter(new Rows());
-        if (atEnd) list.setSelection(list.getCount() - 1);
-        else list.setSelectionFromTop(first, top);
-      }
+        list.setAdapter(bodyRows);
+      } else bodyRows.notifyDataSetChanged();
     }
     super.onMeasure(widthSpec, heightSpec);
   }
@@ -163,7 +172,22 @@ final class ReplyTable extends HorizontalScrollView {
       scrollTo(pageForColumn[column] * pageWidth, 0);
       updateNavigation();
       resizing = false;
+      if (restoreRow) {
+        removeCallbacks(restore);
+        postOnAnimation(restore);
+      }
     }
+  }
+
+  private void restorePosition() {
+    if (list == null || !restoreRow || !isAttachedToWindow()) return;
+    if (resizing || isLayoutRequested()) {
+      postOnAnimation(restore);
+      return;
+    }
+    restoreRow = false;
+    if (atEnd) list.setSelectionFromTop(list.getCount() - 1, list.getHeight() - 1);
+    else list.setSelectionFromTop(anchorRow, anchorTop);
   }
 
   private LinearLayout row(int index, LinearLayout recycled) {
@@ -181,6 +205,10 @@ final class ReplyTable extends HorizontalScrollView {
         cell.setTextIsSelectable(true);
         cell.setLinkTextColor(BLUE);
         line.addView(cell, new LinearLayout.LayoutParams(widths[i], MATCH));
+      } else if (cell.getLayoutParams().width != widths[i]) {
+        ViewGroup.LayoutParams params = cell.getLayoutParams();
+        params.width = widths[i];
+        cell.setLayoutParams(params);
       }
       cell.setText(display(index, i), TextView.BufferType.SPANNABLE);
       if (i == 0) {

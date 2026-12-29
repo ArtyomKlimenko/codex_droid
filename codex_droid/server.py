@@ -10,6 +10,7 @@ import os
 import secrets
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from urllib.parse import unquote
@@ -26,7 +27,7 @@ from .library import Library, Problem, clean
 from .pairing import STATE, Pairing
 from .voice import transcribe
 from .wire import (
-    BLOCK,
+    BLOCK_HEADER,
     DEVICE,
     HEADER,
     ID,
@@ -37,6 +38,7 @@ from .wire import (
     TOTAL,
     Transfers,
     mobile,
+    negotiated,
     offset,
 )
 
@@ -105,12 +107,8 @@ def response(payload, status=200):
     return res
 
 
-async def json_body(req):
-    if (
-        req.content_type != "application/json"
-        or req.content_length is None
-        or req.content_length > MAX_JSON
-    ):
+async def json_body(req, *, limit=MAX_JSON):
+    if req.content_type != "application/json" or req.content_length is None or req.content_length > limit:
         raise Problem(tr("Некорректный запрос.", "Invalid request."))
     async with asyncio.timeout(12):
         data = json.loads(req[PACKET]) if PACKET in req else await req.json()
@@ -138,12 +136,24 @@ class Service:
         self.last_pruned = 0
         self.apk = test_apk or APK
         self.channel = "test" if test_apk else "release"
+        self._release_key = self._release = None
+        self._release_lock = threading.Lock()
+
+    def _apk_info(self, file):
+        # Ranges from the same atomically published file share a single verification.
+        with self._release_lock:
+            stat = os.fstat(file.fileno())
+            key = (stat.st_dev, stat.st_ino, stat.st_ctime_ns, stat.st_mtime_ns, stat.st_size, self.channel)
+            if self._release_key != key:
+                self._release = release_info(file, self.channel)
+                self._release_key = key
+            return self._release.copy()
 
     def version(self):
         if not self.apk.is_file():
             return dict(version=VERSION_NAME, code=VERSION_CODE)
         with self.apk.open("rb") as file:
-            return release_info(file, self.channel)
+            return self._apk_info(file)
 
     @web.middleware
     async def guard(self, request, handler):
@@ -151,6 +161,10 @@ class Service:
             "ru" if request.headers.get("Accept-Language", "ru").lower().startswith("ru") else "en"
         )
         try:
+            # Range and JSON packing use our authenticated transfer protocol.
+            # The Android client never needs compressed HTTP request bodies.
+            if request.headers.get("Content-Encoding", "identity").lower() != "identity":
+                raise Problem(tr("Некорректный запрос.", "Invalid request."), 415)
             if request.path != "/v1/pair":
                 auth = request.headers.get("Authorization", "")
                 if not auth.startswith("Bearer ") or not self.pairing.valid(auth[7:]):
@@ -204,7 +218,8 @@ class Service:
             )
 
     async def pair(self, req):
-        data = await json_body(req)
+        # This is the only endpoint open before authentication. It carries two short strings.
+        data = await json_body(req, limit=1024)
         if not self.pairing.enroll(data.get("code"), data.get("secret")):
             raise Problem(
                 tr(
@@ -221,7 +236,7 @@ class Service:
         data = await json_body(req)
         tid, fid = data.get("chat", ""), data.get("folder", "")
         if op == "begin":
-            result = self.transfers.start(req[DEVICE], data.get("kind"))
+            result = self.transfers.start(req[DEVICE], data.get("kind"), negotiated(req))
         elif op == "abort":
             result = self.transfers.abort(req[DEVICE], data.get("id"))
         elif op == "packet":
@@ -247,24 +262,33 @@ class Service:
         elif op == "steer":
             result = await self.jobs.steer(data)
         elif op == "job":
-            result = self.jobs.find(data.get("id"))
+            result = self.jobs.details(data.get("id"))
             if not result:
                 raise Problem(tr("Задача больше не найдена.", "Task not found."), 404)
         elif op == "unpair":
             self.pairing.revoke(req[DEVICE])
             return response({"ok": True})
         elif op == "version":
-            result = self.version()
+            result = await asyncio.to_thread(self.version)
         elif op == "discard":
             self.jobs.remove_upload(data.get("id", ""))
             result = dict(ok=True)
         else:
             async with self.readers, asyncio.timeout(50):
                 if op == "home":
-                    result = await self.lib.home(data.get("force") is True)
+                    activity = {}
+                    for job in self.jobs.recent.values():
+                        chat = job.get("chat")
+                        if chat:
+                            activity[chat] = max(
+                                activity.get(chat, 0),
+                                job["started"],
+                                job.get("ended", 0) if job["state"] == "done" else 0,
+                            )
+                    result = await self.lib.home(data.get("force") is True, options=data, activity=activity)
                     if data.get("checkUpdate") is True:
                         with contextlib.suppress(Problem, OSError):
-                            current = self.version()
+                            current = await asyncio.to_thread(self.version)
                             if current.get("sha256"):
                                 result["update"] = current
                 elif op == "thread":
@@ -282,15 +306,17 @@ class Service:
                     result = dict(text=await self.lib.adapter.usage())
                 elif op == "files":
                     await self.lib.chat(tid)
-                    result = dict(files=self.lib.documents(tid))
+                    result = await asyncio.to_thread(self.lib.document_index, tid)
                 else:
                     raise Problem(tr("Неизвестное действие.", "Unknown action."), 404)
         if not self.pairing.valid(req[DEVICE]):
             raise Problem(tr("Доступ к устройству отключён.", "Access revoked."), 401)
+        if op in ("home", "thread", "files", "preview"):
+            return await asyncio.to_thread(response, result)
         return response(result)
 
     async def part(self, req):
-        if req.content_length is None or not 0 < req.content_length <= BLOCK:
+        if req.content_length is None or not 0 < req.content_length <= negotiated(req):
             raise Problem(tr("Неверная длина части файла.", "Invalid chunk length."))
         async with asyncio.timeout(25):
             body = await req.read()
@@ -346,7 +372,7 @@ class Service:
                         async for block in req.content.iter_chunked(131072):
                             if f.tell() + len(block) > limit:
                                 raise Problem(tr("Файл слишком большой.", "File too large."), 413)
-                            f.write(block)
+                            await asyncio.to_thread(f.write, block)
                         size = f.tell()
                 if not size:
                     raise Problem(tr("Пустой файл.", "Empty file."))
@@ -364,7 +390,7 @@ class Service:
                 if not self.apk.is_file():
                     raise Problem(tr("Сборка ещё не опубликована.", "Build not yet available."), 404)
                 file = stack.enter_context(self.apk.open("rb"))
-                if data.get("sha256") != release_info(file, self.channel)["sha256"]:
+                if data.get("sha256") != (await asyncio.to_thread(self._apk_info, file))["sha256"]:
                     raise Problem(
                         tr(
                             "Вышла новая версия. Проверьте обновления ещё раз.",
@@ -379,12 +405,13 @@ class Service:
                 _, file = stack.enter_context(self.archive(tid, data).open(data.get("file", "")))
             size = os.fstat(file.fileno()).st_size
             if mobile(req):
-                pos = offset(data.get("offset", 0), max(1, size))
+                block = negotiated(req)
+                pos = offset(data.get("offset", 0), max(1, size), block)
                 file.seek(pos)
                 return web.Response(
-                    body=file.read(BLOCK),
+                    body=await asyncio.to_thread(file.read, block),
                     content_type="application/octet-stream",
-                    headers={**HEADER, OFFSET: str(pos), TOTAL: str(size)},
+                    headers={**HEADER, OFFSET: str(pos), TOTAL: str(size), BLOCK_HEADER: str(block)},
                 )
             res = web.StreamResponse(
                 headers={
@@ -394,7 +421,7 @@ class Service:
                 }
             )
             await res.prepare(req)
-            while block := file.read(65536):
+            while block := await asyncio.to_thread(file.read, 65536):
                 await res.write(block)
             await res.write_eof()
             return res
@@ -404,7 +431,9 @@ class Service:
         self.transfers.expire(close=True)
 
     def app(self):
-        app = web.Application(client_max_size=MAX_JSON, middlewares=[self.guard])
+        app = web.Application(
+            client_max_size=MAX_JSON, middlewares=[self.guard], handler_args={"auto_decompress": False}
+        )
         app.router.add_post("/v1/pair", self.pair)
         app.router.add_post("/v1/part", self.part)
         for key in ("upload", "voice"):

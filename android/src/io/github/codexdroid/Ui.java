@@ -64,11 +64,24 @@ abstract class Ui extends Activity {
 
   String value(JSONObject j, String key) {
     if (j == null || j.isNull(key)) return "";
+    if ("phase".equals(key)) {
+      switch (j.optString("reason")) {
+        case "restarted":
+          return str(R.string.restart_message);
+        case "external_turn":
+          return str(R.string.external_turn);
+        case "check_queue":
+          return str(R.string.check_queue);
+      }
+    }
     return j.optString(key, "");
   }
 
   String shortText(String s, int size) {
-    return s.length() > size ? s.substring(0, size - 1) + "…" : s;
+    if (s.length() <= size) return s;
+    int end = size - 1;
+    if (end > 0 && Character.isHighSurrogate(s.charAt(end - 1))) end--;
+    return s.substring(0, end) + "…";
   }
 
   @Override
@@ -93,7 +106,18 @@ abstract class Ui extends Activity {
     return g;
   }
 
+  private static final View.AccessibilityDelegate BUTTON_ROLE =
+      new View.AccessibilityDelegate() {
+        @Override
+        public void onInitializeAccessibilityNodeInfo(
+            View host, android.view.accessibility.AccessibilityNodeInfo info) {
+          super.onInitializeAccessibilityNodeInfo(host, info);
+          info.setClassName(Button.class.getName());
+        }
+      };
+
   void touch(View v, int color, int r, Runnable action) {
+    v.setAccessibilityDelegate(BUTTON_ROLE);
     v.setBackground(
         new RippleDrawable(ColorStateList.valueOf(0x24ffffff), bg(color, r), bg(0xffffffff, r)));
     v.setOnClickListener(x -> action.run());
@@ -184,7 +208,7 @@ abstract class Ui extends Activity {
 
   TextView pill(String value, int fg, int back, Runnable action) {
     TextView t = middle(text(value, 14, fg, true));
-    t.setMinHeight(dp(44));
+    t.setMinHeight(dp(48));
     pad(t, 15, 9, 15, 9);
     touch(t, back, 15, action);
     return t;
@@ -193,7 +217,8 @@ abstract class Ui extends Activity {
   TextView primary(LinearLayout p, String name, Runnable action) {
     TextView t = pill(name, INK, MINT, action);
     t.setTextSize(16);
-    return add(p, t, MATCH, 50);
+    t.setMinHeight(dp(50));
+    return add(p, t, MATCH, WRAP);
   }
 
   Ink symbol(String icon, int color, int size) {
@@ -210,7 +235,7 @@ abstract class Ui extends Activity {
   }
 
   Ink action(LinearLayout p, String name, String hint, int color, Runnable r) {
-    return add(p, icon(name, hint, color, 22, r), 44, 44);
+    return add(p, icon(name, hint, color, 22, r), 48, 48);
   }
 
   View point(int color) {
@@ -230,6 +255,8 @@ abstract class Ui extends Activity {
     t.setBackground(null);
     pad(t, 0, 5, 0, 5);
     if (multiline) {
+      // Font padding around a scrolled layout exposes fragments of adjacent lines.
+      t.setIncludeFontPadding(false);
       t.setInputType(
           InputType.TYPE_CLASS_TEXT
               | InputType.TYPE_TEXT_FLAG_MULTI_LINE
@@ -389,11 +416,11 @@ abstract class Ui extends Activity {
     w.setGravity(Gravity.BOTTOM);
     w.setDimAmount(.6f);
     w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-    int height = getResources().getDisplayMetrics().heightPixels;
     LinearLayout root =
         new LinearLayout(this) {
           @Override
           protected void onMeasure(int ws, int hs) {
+            int height = getResources().getDisplayMetrics().heightPixels;
             int max = Math.min(MeasureSpec.getSize(hs), (int) (height * .89));
             super.onMeasure(ws, MeasureSpec.makeMeasureSpec(max, MeasureSpec.AT_MOST));
           }
@@ -486,7 +513,8 @@ abstract class Ui extends Activity {
     if (delta < 3600) return delta / 60 + str(R.string.minutes_abbr);
     if (delta < 86400) return delta / 3600 + str(R.string.hours_abbr);
     if (delta < 7 * 86400) return delta / 86400 + str(R.string.days_abbr);
-    return new java.text.SimpleDateFormat("d MMM", new Locale("ru")).format(new Date(stamp * 1000));
+    return new java.text.SimpleDateFormat("d MMM", DroidApp.locale())
+        .format(new Date(stamp * 1000));
   }
 
   static String timeLength(long seconds) {

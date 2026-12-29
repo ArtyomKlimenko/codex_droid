@@ -13,9 +13,14 @@ import java.util.zip.GZIPInputStream;
 import javax.net.ssl.HttpsURLConnection;
 import org.json.*;
 
-/** Small restartable ranges for mobile networks. At most three in flight, ordered writes to SAF. */
+/**
+ * Small restartable ranges for mobile networks. At most three in flight, ordered writes to private
+ * storage.
+ */
 final class Wire {
   static final int BLOCK = 11264, PARALLEL = 3, JSON_LIMIT = 4 * 1024 * 1024;
+  static final int SMALL = 65536, NORMAL = 262144;
+  static final String BLOCK_HEADER = "X-Droid-Block";
   private static final String ID = "X-Droid-Id", TOTAL = "X-Droid-Total", OFFSET = "X-Droid-Offset";
   private final Api api;
   private final ThreadPoolExecutor pool =
@@ -33,21 +38,33 @@ final class Wire {
 
   interface Progress {
     void update(long bytes, long total);
+
+    default void reconnecting() {}
+
+    default boolean cancelled() {
+      return false;
+    }
   }
 
   interface Operation<T> {
     T attempt() throws Exception;
   }
 
-  static <T> T retry(Operation<T> action) throws Exception {
+  private <T> T retry(String owner, Progress progress, Operation<T> action) throws Exception {
+    long started = System.nanoTime();
     for (int i = 0; ; i++) {
+      if (Thread.currentThread().isInterrupted()
+          || !owner.equals(api.token)
+          || progress != null && progress.cancelled()) throw new InterruptedIOException();
       try {
         return action.attempt();
       } catch (IOException e) {
-        if (i == 2
-            || e instanceof Api.Error && ((Api.Error) e).status < 500
-            || e instanceof javax.net.ssl.SSLException) throw e;
-        Thread.sleep(250L * (1 + i));
+        int status = e instanceof Api.Error ? ((Api.Error) e).status : 0;
+        long delay =
+            TransferPolicy.retryDelay(e, status, i, (System.nanoTime() - started) / 1000000);
+        if (delay < 0) throw e;
+        if (progress != null) progress.reconnecting();
+        Thread.sleep(delay);
       }
     }
   }
@@ -67,11 +84,18 @@ final class Wire {
     return n;
   }
 
-  private void part(String key, int start, byte[] buf) throws Exception {
+  private int checkedBlock(int block) throws Api.Error {
+    if (block != BLOCK && block != SMALL && block != NORMAL)
+      throw new Api.Error(409, str(R.string.update_codex_droid_to_continue));
+    return block;
+  }
+
+  private void part(String key, int start, byte[] buf, int block) throws Exception {
     HttpsURLConnection c = api.connect("part");
     try {
       c.setRequestProperty("Content-Type", "application/octet-stream");
       c.setRequestProperty(ID, key);
+      c.setRequestProperty(BLOCK_HEADER, Integer.toString(block));
       c.setRequestProperty(OFFSET, String.valueOf(start));
       c.setFixedLengthStreamingMode(buf.length);
       try (OutputStream out = c.getOutputStream()) {
@@ -85,20 +109,20 @@ final class Wire {
 
   JSONObject stage(InputStream stream, String name, long length, String kind, Progress progress)
       throws Exception {
+    String owner = api.token;
     JSONObject meta = api.call("begin", obj("kind", kind));
     String key = meta.getString("id");
     int limit =
         kind.equals("voice")
             ? 12 * 1024 * 1024
-            : kind.equals("json") ? 384 * 1024 : 25 * 1024 * 1024;
-    if (meta.optInt("block") != BLOCK)
-      throw new Api.Error(409, str(R.string.update_codex_droid_to_continue));
+            : kind.equals("json") ? 1024 * 1024 : 25 * 1024 * 1024;
+    int block = checkedBlock(meta.optInt("block"));
     ArrayDeque<Future<Integer>> queue = new ArrayDeque<>();
     MessageDigest sha = MessageDigest.getInstance("SHA-256");
     int total = 0, sent = 0;
     try {
       while (true) {
-        byte[] buf = new byte[BLOCK];
+        byte[] buf = new byte[block];
         int n = 0;
         while (n < buf.length) {
           int k = stream.read(buf, n, buf.length - n);
@@ -116,15 +140,17 @@ final class Wire {
             pool.submit(
                 () ->
                     retry(
+                        owner,
+                        progress,
                         () -> {
-                          part(key, start, body);
+                          part(key, start, body, block);
                           return body.length;
                         })));
         if (queue.size() >= PARALLEL) {
           sent += next(queue);
           if (progress != null) progress.update(sent, length);
         }
-        if (n < BLOCK) break;
+        if (n < block) break;
       }
       while (!queue.isEmpty()) {
         sent += next(queue);
@@ -136,7 +162,7 @@ final class Wire {
     } catch (Exception e) {
       for (Future<?> f : queue) f.cancel(true);
       try {
-        api.call("abort", obj("id", key));
+        if (owner.equals(api.token)) api.call("abort", obj("id", key));
       } catch (Exception ignored) {
       }
       throw e;
@@ -144,33 +170,38 @@ final class Wire {
   }
 
   static final class Part {
-    final int total;
+    final int total, block;
     final byte[] bytes;
 
-    Part(int total, byte[] bytes) {
+    Part(int total, byte[] bytes, int block) {
+      this.block = block;
       this.total = total;
       this.bytes = bytes;
     }
   }
 
-  private Part fetch(String op, JSONObject args, int start, int expected) throws Exception {
+  private Part fetch(String op, JSONObject args, int start, int expected, int requested)
+      throws Exception {
     HttpsURLConnection c = api.connect(op);
     try {
       c.setRequestProperty("Connection", "close");
       c.setRequestProperty("X-Droid-Mobile", "1");
+      c.setRequestProperty(BLOCK_HEADER, Integer.toString(requested));
       JSONObject request = new JSONObject(args.toString());
       request.put("offset", start);
       api.post(c, request);
       try (InputStream in = api.check(c)) {
         int total = header(c, TOTAL);
+        int block = checkedBlock(c.getHeaderFieldInt(BLOCK_HEADER, BLOCK));
         if (start != header(c, OFFSET)
+            || start > 0 && block != requested
             || expected >= 0 && expected != total
             || total > 52 * 1024 * 1024
             || total < start) throw new Api.Error(409, str(R.string.the_file_changed_reopen_the));
-        int size = Math.min(BLOCK, total - start);
+        int size = Math.min(block, total - start);
         ByteArrayOutputStream out = new ByteArrayOutputStream(size);
         if (copy(in, out, size, null) != size) throw new EOFException();
-        return new Part(total, out.toByteArray());
+        return new Part(total, out.toByteArray(), block);
       }
     } finally {
       c.disconnect();
@@ -178,10 +209,12 @@ final class Wire {
   }
 
   private void rest(
+      String owner,
       String op,
       JSONObject args,
       int start,
       int total,
+      int block,
       OutputStream out,
       MessageDigest sha,
       Progress progress)
@@ -192,8 +225,10 @@ final class Wire {
       while (received < total) {
         while (start < total && queue.size() < PARALLEL) {
           int offset = start;
-          start += BLOCK;
-          queue.add(pool.submit(() -> retry(() -> fetch(op, args, offset, total))));
+          start += block;
+          queue.add(
+              pool.submit(
+                  () -> retry(owner, progress, () -> fetch(op, args, offset, total, block))));
         }
         Part part = next(queue);
         out.write(part.bytes);
@@ -211,11 +246,13 @@ final class Wire {
       if (!"gzip".equals(c.getHeaderField("X-Droid-Encoding")))
         return new JSONObject(read(in, JSON_LIMIT));
       int total = header(c, TOTAL);
+      int block = checkedBlock(c.getHeaderFieldInt(BLOCK_HEADER, BLOCK));
       String key = c.getHeaderField(ID);
       if (total > JSON_LIMIT) throw new Api.Error(413, str(R.string.reply_too_large_check_chat));
       ByteArrayOutputStream out = new ByteArrayOutputStream(total);
-      if (copy(in, out, BLOCK, null) != Math.min(total, BLOCK)) throw new EOFException();
-      if (total > BLOCK) rest("packet", obj("id", key), BLOCK, total, out, null, null);
+      if (copy(in, out, block, null) != Math.min(total, block)) throw new EOFException();
+      if (total > block)
+        rest(api.token, "packet", obj("id", key), block, total, block, out, null, null);
       return new JSONObject(
           read(new GZIPInputStream(new ByteArrayInputStream(out.toByteArray())), JSON_LIMIT));
     }
@@ -229,11 +266,12 @@ final class Wire {
       sha.update(
           (data.getString("chat") + "\0" + data.getString("name") + "\0")
               .getBytes(StandardCharsets.UTF_8));
-    Part first = retry(() -> fetch(op, data, 0, -1));
+    String owner = api.token;
+    Part first = retry(owner, progress, () -> fetch(op, data, 0, -1, api.block));
     out.write(first.bytes);
     sha.update(first.bytes);
     if (progress != null) progress.update(first.bytes.length, first.total);
-    rest(op, data, first.bytes.length, first.total, out, sha, progress);
+    rest(owner, op, data, first.bytes.length, first.total, first.block, out, sha, progress);
     String actual = hex(sha.digest());
     boolean ok =
         apk

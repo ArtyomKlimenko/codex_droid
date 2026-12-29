@@ -111,18 +111,20 @@ class Fake:
             )
             self.history[tid] = []
         await event("session", tid)
+        turn = str(uuid.uuid4())
+        await event("turn_id", turn)
         await event("settings", dict(model=model or "gpt-6.3-astra", effort=effort or "xhigh"))
         if images:
             paths = await kw["persist_images"](tid, images)
             self.history[tid].append(
-                ("Вы · " + text + "\n[Изображение]" * len(paths), list(map(str, paths)))
+                ("Вы · " + text + "\n[Изображение]" * len(paths), list(map(str, paths)), turn)
             )
         else:
-            self.history[tid].append("Вы · " + text)
+            self.history[tid].append(("Вы · " + text, [], turn))
 
         async def steer(msg):
             self.steers.append(msg)
-            self.history[tid].append("Вы · " + msg)
+            self.history[tid].append(("Вы · " + msg, [], turn))
 
         await observer("turn", steer)
         await event("progress", "Изучаю структуру проекта")

@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import secrets
@@ -100,6 +101,15 @@ class DroidApi(unittest.IsolatedAsyncioTestCase):
                     return data
                 await asyncio.sleep(0.01)
 
+    async def test_small_anonymous_pairing_body(self):
+        code = self.s.pairing.issue()
+        payload = dict(code=code, secret=secrets.token_hex(32))
+        await self.post("pair", dict(**payload, padding="x" * 1024), 400, True)
+        async with self.app.post("/v1/pair", json=payload, headers={"Content-Encoding": "gzip"}) as res:
+            self.assertEqual(res.status, 415)
+        self.assertTrue(self.s.pairing.valid(self.secret))
+        await self.post("pair", payload, anon=True)
+
     async def test_authorization(self):
         await self.post("home", status=401, anon=True)
         await self.post("start", status=401, anon=True)
@@ -132,14 +142,19 @@ class DroidApi(unittest.IsolatedAsyncioTestCase):
                 )
 
         publish(5)
-        first = await self.post("version")
-        self.assertEqual((await self.post("home", dict(checkUpdate=True)))["update"], first)
-        self.assertEqual(first["size"], self.s.apk.stat().st_size)
-        async with self.app.post("/v1/apk", headers=self.headers, json={"sha256": first["sha256"]}) as r:
-            self.assertEqual(await r.read(), self.s.apk.read_bytes())
-        publish(6)
-        await self.post("apk", dict(sha256=first["sha256"]), 409)
-        self.assertEqual((await self.post("version"))["code"], 6)
+        with patch("codex_droid.server.hashlib.file_digest", wraps=hashlib.file_digest) as hashed:
+            first = await self.post("version")
+            self.assertEqual((await self.post("home", dict(checkUpdate=True)))["update"], first)
+            self.assertEqual(first["size"], self.s.apk.stat().st_size)
+            async with self.app.post(
+                "/v1/apk", headers=self.headers, json={"sha256": first["sha256"]}
+            ) as r:
+                self.assertEqual(await r.read(), self.s.apk.read_bytes())
+            self.assertEqual(hashed.call_count, 1)
+            publish(6)
+            await self.post("apk", dict(sha256=first["sha256"]), 409)
+            self.assertEqual((await self.post("version"))["code"], 6)
+            self.assertEqual(hashed.call_count, 2)
         publish(7, "test")
         await self.post("version", status=503)
         self.assertNotIn("update", await self.post("home", dict(checkUpdate=True)))
@@ -206,6 +221,40 @@ class DroidApi(unittest.IsolatedAsyncioTestCase):
             )
         self.assertFalse(self.s.jobs.live)
         self.assertEqual(self.fake.count, 0)
+
+    async def test_unicode_limits(self):
+        for char in ("Я", "💬"):
+            for n in (79999, 80000, 80001):
+                text = char * n
+                data = dict(id=secrets.token_hex(16), text=text, chat="mobile0")
+                if n > 80000:
+                    self.assertIn("80000", (await self.post("start", data, 400))["error"])
+                else:
+                    job = await self.post("start", data)
+                    await self.wait(job, "done")
+                    self.assertEqual(self.fake.received[-1][0], text)
+            job = await self.task("slow")
+            for n in (15999, 16000, 16001):
+                payload = dict(id=job["id"], text=char * n)
+                if n > 16000:
+                    self.assertIn("16000", (await self.post("steer", payload, 400))["error"])
+                else:
+                    await self.post("steer", payload)
+                    self.assertEqual(self.fake.steers[-1], payload["text"])
+            await self.post("stop", dict(id=job["id"]))
+            await self.wait(job, "stopped")
+            for n in (11999, 12000):
+                job = await self.task("question")
+                q = (await self.wait(job, "question"))["question"]
+                payload = dict(id=job["id"], question=q["id"])
+                future = self.s.jobs.answers[job["id"]]
+                error = await self.post("answer", dict(payload, text=char * 12001), 400)
+                self.assertIn("12000", error["error"])
+                self.assertFalse(future.done())
+                text = char * (n - 2) + "  "
+                await self.post("answer", dict(payload, text=text))
+                self.assertEqual(await future, text)
+                await self.wait(job, "done")
 
     async def test_new_chat_with_effort(self):
         h = await self.post("home")

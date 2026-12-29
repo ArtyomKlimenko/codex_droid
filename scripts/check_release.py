@@ -4,7 +4,9 @@
 import argparse
 import ast
 import json
+import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from zipfile import ZipFile
@@ -67,7 +69,35 @@ def check_source():
     print("Source file hygiene checks passed")
 
 
-def check_archives(apk, wheel, channel):
+def _sdk_program(name):
+    sdk = Path(
+        os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or Path.home() / "Android/Sdk"
+    )
+    folder = Path(os.environ.get("DROID_BUILD_TOOLS") or sdk / "build-tools/35.0.0")
+    program = folder / name
+    result = str(program) if program.is_file() else shutil.which(name)
+    require(result, f"set DROID_BUILD_TOOLS to the SDK build-tools folder containing {name}")
+    return result
+
+
+def apk_identity(apk):
+    certs = subprocess.check_output([_sdk_program("apksigner"), "verify", "--print-certs", apk], text=True)
+    hashes = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})$", certs, re.M)
+    require(len(hashes) == 1, "expected exactly one verified APK signer")
+    info = subprocess.check_output([_sdk_program("aapt2"), "dump", "badging", apk], text=True)
+    match = re.search(r"^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", info, re.M)
+    require(match, "APK package or version missing")
+    return match[1], int(match[2]), match[3], hashes[0].lower()
+
+
+def verify_upgrade(current, previous):
+    old = apk_identity(previous)
+    require(current[0] == old[0] == "io.github.codexdroid", "unexpected application ID")
+    require(current[3] == old[3], "signing certificate differs from previous APK")
+    require(current[1] > old[1], "versionCode must increase")
+
+
+def check_archives(apk, wheel, channel, previous=None):
     if channel == "release":
         manifest = Path(apk).with_name("update.json")
         require(manifest.is_file(), "missing update.json beside the signed APK")
@@ -76,6 +106,13 @@ def check_archives(apk, wheel, channel):
     version = {
         n.targets[0].id: ast.literal_eval(n.value) for n in package.body if isinstance(n, ast.Assign)
     }
+    current = apk_identity(apk)
+    require(
+        current[:3] == ("io.github.codexdroid", version["VERSION_CODE"], version["__version__"]),
+        "Android package or version differs from source",
+    )
+    if previous:
+        verify_upgrade(current, previous)
     with ZipFile(apk) as z:
         names = z.namelist()
         require(z.testzip() is None and len(set(names)) == len(names), "APK integrity")
@@ -110,6 +147,13 @@ if __name__ == "__main__":
     parser.add_argument("apk", type=Path)
     parser.add_argument("wheel", type=Path)
     parser.add_argument("--channel", choices=["release", "debug"], default="release")
+    parser.add_argument(
+        "--previous-apk",
+        type=Path,
+        help="Compare package, version and signer with the previous public APK.",
+    )
     args = parser.parse_args()
+    if args.channel == "release" and not args.previous_apk:
+        parser.error("Pass --previous-apk with the previous public APK for the release upgrade check.")
     check_source()
-    check_archives(args.apk, args.wheel, args.channel)
+    check_archives(args.apk, args.wheel, args.channel, args.previous_apk)

@@ -22,6 +22,7 @@ import android.view.inputmethod.*;
 import android.widget.*;
 import java.io.*;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.*;
 
 // Lists own no chat bodies. The adapter only renders the rows currently on screen.
@@ -31,12 +32,23 @@ abstract class LibraryActivity extends Ui {
   boolean demoSession = false;
   boolean authorized = false, ready = false, syncing = false, cached = false, online = false;
   long checkedHome = 0, checkedJobs = 0;
+  private static final int PAGE_SIZE = 128;
   int pendingHome;
+  private boolean loadingHome, pageError, tooLarge;
+  private String displayed = "";
+  private JSONObject baseHome;
+  private TextView moreChats;
+  private final Runnable searchLater = () -> refresh(false);
+  private final Runnable foregroundPoll =
+      () -> {
+        if (app.active == this && authorized && !app.watching) sync();
+      };
   String folder = "", query = "", openJob = null, connectionError = "";
   final LinkedHashMap<String, JSONObject> folders = new LinkedHashMap<>();
   final ChatIndex chats = new ChatIndex();
   LinearLayout root, body, nav, folderList, taskList, onlineBar;
   TextView badge, connectionText, resultLabel, shareNote;
+  TextView watchNotice;
   View connectionDot;
   ListView recentList;
   EditText search;
@@ -52,7 +64,9 @@ abstract class LibraryActivity extends Ui {
           if (page == THREAD) chatTick();
           if (page == TASKS && !taskTimes.isEmpty()) refreshTaskTimes();
           if (!app.watching
-              && (time - checkedJobs > (DroidApp.count(app.snapshot) > 0 ? 3000 : 45000))) sync();
+              && (time - checkedJobs
+                  > (DroidApp.count(app.snapshot) > 0 && !app.watchPaused() ? 3000 : 45000)))
+            sync();
           if (page != THREAD
               && time - checkedHome > (online ? (page == TASKS ? 26000 : 90000) : 23000))
             refresh(false);
@@ -67,6 +81,10 @@ abstract class LibraryActivity extends Ui {
   abstract void enterChat(JSONObject chat, JSONObject job, String fid);
 
   abstract void chatJobs(JSONObject old, JSONObject next);
+
+  abstract void reconcileDrafts(JSONObject snapshot);
+
+  abstract void restoreDraft(JSONObject job);
 
   abstract void receive(Intent intent);
 
@@ -129,7 +147,11 @@ abstract class LibraryActivity extends Ui {
     root.setBackgroundColor(WALL);
     root.setFocusableInTouchMode(true);
     if (destination != CONNECT && app.api.demo != null)
-      add(root, pill(str(R.string.demo_banner), MINT, GREEN, app::disconnect), MATCH, 36);
+      add(root, pill(str(R.string.demo_banner), MINT, GREEN, app::disconnect), MATCH, WRAP);
+    watchNotice =
+        add(root, pill(str(R.string.watch_banner), AMBER, PANEL, this::sync), MATCH, WRAP);
+    watchNotice.setMinHeight(dp(48));
+    showWatchStatus();
     body = add(root, col(), MATCH, 0, 1);
     setContentView(root);
   }
@@ -191,6 +213,8 @@ abstract class LibraryActivity extends Ui {
     if (!ready) return;
     app.releases.foreground();
     showUpdate();
+    updates.changed();
+    showWatchStatus();
     if (authorized && !app.api.connected()) {
       disconnected();
       return;
@@ -198,7 +222,8 @@ abstract class LibraryActivity extends Ui {
     if (authorized) {
       timer.removeCallbacks(tick);
       timer.post(tick);
-      if (!app.watching) sync();
+      if (app.watcher != null) app.watcher.wake();
+      sync();
       if (SystemClock.elapsedRealtime() - checkedHome > 25000) refresh(false);
       if (page == THREAD) chatJobs(obj(), app.snapshot);
     }
@@ -206,7 +231,9 @@ abstract class LibraryActivity extends Ui {
 
   @Override
   protected void onPause() {
+    if (updates != null) updates.pause();
     timer.removeCallbacks(tick);
+    timer.removeCallbacks(foregroundPoll);
     if (app.active == this) app.active = null;
     super.onPause();
   }
@@ -243,38 +270,60 @@ abstract class LibraryActivity extends Ui {
   void pairPage(String error) {
     newPage(CONNECT);
     LinearLayout wrap = scroll(body);
-    pad(wrap, 22, 18, 22, 18);
-    wrap.setGravity(Gravity.CENTER_HORIZONTAL | Gravity.CENTER_VERTICAL);
+    pad(wrap, 16, 10, 16, 14);
+    wrap.setGravity(Gravity.CENTER_HORIZONTAL);
     LinearLayout c = col();
     wrap.addView(
         c,
         new LinearLayout.LayoutParams(
-            Math.min(getResources().getDisplayMetrics().widthPixels - dp(44), dp(420)), WRAP));
+            Math.min(getResources().getDisplayMetrics().widthPixels - dp(32), dp(420)), WRAP));
     c.setGravity(Gravity.CENTER_HORIZONTAL);
-    ImageView brand = add(c, new ImageView(this), 68, 68);
+    LinearLayout brandRow = add(c, row(), MATCH, WRAP);
+    pad(brandRow, 4, 5, 4, 5);
+    ImageView brand = add(brandRow, new ImageView(this), 46, 46);
     brand.setImageResource(R.drawable.droid);
-    space(c, 14);
-    TextView title = middle(label(c, "Codex Droid", 31, TEXT, true));
+    brand.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    space(brandRow, 12);
+    LinearLayout intro = add(brandRow, col(), 0, WRAP, 1);
+    TextView title = label(intro, "Codex Droid", 24, TEXT, true);
+    title.setAccessibilityHeading(true);
     title.setLetterSpacing(-.04f);
-    space(c, 7);
-    middle(label(c, str(R.string.your_codex_projects_on_your), 15, SUB, false));
-    updatePrompt = inset(add(c, pill("", MINT, GREEN, updates::offer), MATCH, 46), 0, 14, 0, 0);
+    space(intro, 3);
+    label(intro, str(R.string.your_codex_projects_on_your), 13, SUB, false);
+    updatePrompt = inset(add(c, pill("", MINT, GREEN, updates::offer), MATCH, WRAP), 0, 8, 0, 0);
     showUpdate();
-    space(c, 28);
+    space(c, 10);
+    LinearLayout quick = add(c, row(), MATCH, WRAP);
+    TextView demo =
+        pill(
+            str(R.string.demo_try),
+            MINT,
+            faint(MINT),
+            () -> {
+              if (app.api.connected() || sheet != null || app.api.pairing) return;
+              dropShared();
+              app.authGeneration++;
+              app.download.authChanged();
+              app.api.demo = new Demo();
+              connected(obj());
+            });
+    TextView check = pill(str(R.string.check_for_updates), BLUE, faint(BLUE), updates::check);
+    pad(demo, 6, 8, 6, 8);
+    pad(check, 6, 8, 6, 8);
+    // Let both labels measure themselves. MATCH inside this wrap-content row
+    // can otherwise make Android take its height from the 8 dp spacer.
+    add(quick, demo, 0, WRAP, 1);
+    space(quick, 8);
+    add(quick, check, 0, WRAP, 1);
+    add(c, pill(str(R.string.remote_access), BLUE, WALL, this::remoteHelp), MATCH, WRAP);
     LinearLayout panel = card(c);
     pad(panel, 17, 18, 17, 17);
     label(panel, str(R.string.connect_your_computer), 19, TEXT, true);
     space(panel, 9);
-    TextView info = label(panel, str(R.string.on_the_same_wi_fi), 14, SUB, false);
+    TextView info = label(panel, str(R.string.connection_options), 14, SUB, false);
     info.setLineSpacing(dp(2), 1.04f);
     space(panel, 15);
-    EditText address = add(panel, input(str(R.string.pc_address), 16, false), MATCH, 52);
-    address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-    address.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-    address.setBackground(stroke(WALL, 14, EDGE));
-    address.setHintTextColor(SUB);
-    pad(address, 13, 0, 13, 0);
-    address.setFilters(new InputFilter[] {new InputFilter.LengthFilter(32)});
+    EditText address = addressField(panel);
     label(panel, str(R.string.pc_address_example), 12, FAINT, false);
     TextView status = label(panel, error, 13, RED, false);
     pad(status, 2, 9, 2, 1);
@@ -313,28 +362,14 @@ abstract class LibraryActivity extends Ui {
           if (go.isEnabled()) go.performClick();
           return true;
         });
-    space(c, 13);
-    add(c, pill(str(R.string.set_up_the_computer), BLUE, faint(BLUE), this::setupHelp), MATCH, 46);
-    space(c, 6);
+    space(c, 10);
     add(
         c,
-        pill(
-            str(R.string.demo_try),
-            MINT,
-            faint(MINT),
-            () -> {
-              if (app.api.connected() || sheet != null || app.api.pairing) return;
-              dropShared();
-              app.authGeneration++;
-              app.api.demo = new Demo();
-              connected(obj());
-            }),
+        pill(str(R.string.set_up_the_computer), BLUE, faint(BLUE), this::setupHelp),
         MATCH,
-        46);
-    space(c, 6);
-    add(c, pill(str(R.string.report_a_bug), BLUE, faint(BLUE), this::reportBug), MATCH, 46);
-    space(c, 6);
-    add(c, pill(str(R.string.check_for_updates), MINT, WALL, updates::check), MATCH, 46);
+        WRAP);
+    space(c, 4);
+    add(c, pill(str(R.string.report_a_bug), SUB, WALL, this::reportBug), MATCH, WRAP);
     space(c, 15);
     LinearLayout trust = add(c, row(), MATCH, WRAP);
     trust.setGravity(Gravity.CENTER);
@@ -343,13 +378,121 @@ abstract class LibraryActivity extends Ui {
     add(trust, text(str(R.string.direct_https_connection), 12, FAINT, false), WRAP, WRAP);
   }
 
+  EditText addressField(LinearLayout panel) {
+    EditText address = add(panel, input(str(R.string.pc_address), 16, false), MATCH, 52);
+    address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+    address.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+    address.setBackground(stroke(WALL, 14, EDGE));
+    address.setHintTextColor(SUB);
+    pad(address, 13, 0, 13, 0);
+    address.setFilters(new InputFilter[] {new InputFilter.LengthFilter(Endpoint.LIMIT)});
+    address.setSingleLine(true);
+    address.setSaveEnabled(false);
+    return address;
+  }
+
+  void remoteHelp() {
+    LinearLayout p = sheet(str(R.string.remote_access));
+    description(p, str(R.string.remote_intro));
+    section(p, str(R.string.tailnet_title));
+    description(p, str(R.string.tailnet_hint));
+    setupCommand(p, "codex-droid --tailscale");
+    section(p, str(R.string.relay_title));
+    description(p, str(R.string.relay_hint));
+    space(p, 12);
+    add(p, pill(str(R.string.remote_guide), BLUE, faint(BLUE), this::relayGuide), MATCH, WRAP);
+    space(p, 12);
+    description(p, str(R.string.remote_switch_hint));
+  }
+
+  private void setupCommand(LinearLayout panel, String command) {
+    TextView text = description(panel, command);
+    text.setTextIsSelectable(true);
+    text.setTextColor(MINT);
+    text.setTypeface(Typeface.MONOSPACE);
+  }
+
+  private void relayGuide() {
+    LinearLayout p = sheet(str(R.string.remote_guide));
+    description(p, str(R.string.relay_prepare));
+    description(p, str(R.string.relay_command));
+    setupCommand(p, "codex-droid --relay droid.example.org:19443 --ssh droid-vps");
+    description(p, str(R.string.relay_check));
+    setupCommand(p, "codex-droid check");
+    add(p, pill(str(R.string.back), BLUE, WALL, this::remoteHelp), MATCH, WRAP);
+  }
+
+  void changeAddress() {
+    LinearLayout p = sheet(str(R.string.change_address));
+    Dialog dialog = sheet;
+    AtomicBoolean closed = new AtomicBoolean();
+    dialog.setOnDismissListener(
+        d -> {
+          closed.set(true);
+          if (sheet == d) sheet = null;
+        });
+    description(p, str(R.string.keep_pairing));
+    space(p, 9);
+    EditText address = addressField(p);
+    address.setText(app.api.address());
+    address.setSelectAllOnFocus(true);
+    TextView status = label(p, "", 13, RED, false);
+    status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    status.setVisibility(View.GONE);
+    pad(status, 2, 9, 2, 1);
+    space(p, 12);
+    TextView go = primary(p, str(R.string.verify_and_switch), () -> {});
+    TextView help =
+        add(p, pill(str(R.string.remote_access), BLUE, 0, this::remoteHelp), MATCH, WRAP);
+    go.setOnClickListener(
+        v -> {
+          String target = address.getText().toString().trim();
+          if (target.isEmpty()) {
+            status.setText(R.string.pc_address_required);
+            status.setVisibility(View.VISIBLE);
+            return;
+          }
+          getSystemService(InputMethodManager.class)
+              .hideSoftInputFromWindow(address.getWindowToken(), 0);
+          go.setEnabled(false);
+          help.setEnabled(false);
+          address.setEnabled(false);
+          go.setText(R.string.checking);
+          status.setVisibility(View.GONE);
+          app.request(
+              () -> app.api.changeAddress(target, closed),
+              result -> {
+                if (app.watcher != null) app.watcher.wake();
+                if (!alive() || !authorized) return;
+                if (sheet == dialog) closeSheet();
+                if (page == MORE) library(MORE);
+                app.update(result);
+                refresh(true);
+                if (DroidApp.count(result) > 0 && !app.watching) app.beginWatch();
+                hint(str(R.string.route_saved));
+              },
+              e -> {
+                if (!alive() || dialog != sheet) return;
+                status.setText(explain(e));
+                status.setVisibility(View.VISIBLE);
+                address.setEnabled(true);
+                help.setEnabled(true);
+                go.setEnabled(true);
+                go.setText(R.string.verify_and_switch);
+              });
+        });
+    address.setOnEditorActionListener(
+        (v, id, event) -> {
+          if (go.isEnabled()) go.performClick();
+          return true;
+        });
+  }
+
   void setupHelp() {
     LinearLayout panel = sheet(str(R.string.computer_setup));
     description(panel, str(R.string.setup_step_cli));
     description(panel, str(R.string.setup_step_install));
-    TextView command = description(panel, "codex-droid");
-    command.setTypeface(Typeface.MONOSPACE);
-    command.setTextIsSelectable(true);
+    setupCommand(panel, "codex-droid");
     description(panel, str(R.string.setup_step_pair));
     space(panel, 14);
     primary(
@@ -370,6 +513,7 @@ abstract class LibraryActivity extends Ui {
   void confirmPeer(JSONObject info) {
     LinearLayout panel = sheet(str(R.string.verify_the_fingerprint));
     Dialog dialog = sheet;
+    description(panel, str(R.string.pairing_scope));
     description(panel, info.optString("address") + "  ·  SHA-256");
     TextView print = middle(label(panel, info.optString("fingerprint"), 16, MINT, true));
     print.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
@@ -430,8 +574,11 @@ abstract class LibraryActivity extends Ui {
     authorized = false;
     syncing = false;
     pendingHome++;
+    timer.removeCallbacks(searchLater);
+    baseHome = null;
+    displayed = "";
+    loadingHome = pageError = tooLarge = false;
     timer.removeCallbacks(tick);
-    updates.clear();
     setIndex(obj());
     cached = false;
     dropShared();
@@ -448,6 +595,8 @@ abstract class LibraryActivity extends Ui {
     cached = index.has("chats");
     online = false;
     connectionError = "";
+    displayed = "";
+    baseHome = cached ? index : null;
     setIndex(index);
     library(RECENT);
     refresh(false);
@@ -479,21 +628,70 @@ abstract class LibraryActivity extends Ui {
     return f == null ? str(R.string.project) : value(f, "title");
   }
 
+  private String selection() {
+    if (!chats.paged || folder.isEmpty() && query.trim().isEmpty() && !favoritesOnly) return "";
+    return folder + "/" + favoritesOnly + "/" + query.trim();
+  }
+
+  private void filterChanged() {
+    if (chats.paged) {
+      timer.removeCallbacks(searchLater);
+      pendingHome++;
+      loadingHome = pageError = false;
+      if (selection().isEmpty() && !displayed.isEmpty() && baseHome != null) {
+        setIndex(baseHome);
+        displayed = "";
+      }
+      if (!selection().equals(displayed)) {
+        loadingHome = true;
+        timer.postDelayed(searchLater, 250);
+      }
+    }
+    filter();
+  }
+
   void refresh(boolean force) {
     if (!authorized) return;
+    timer.removeCallbacks(searchLater);
     checkedHome = SystemClock.elapsedRealtime();
     final int request = ++pendingHome;
+    String key = selection();
+    String searchText = query.trim(), project = folder;
+    boolean pinned = favoritesOnly, paging = chats.paged;
+    loadingHome = true;
+    pageError = tooLarge = false;
     if (force) {
       connectionError = "";
       online = false;
       showConnection();
     }
     app.request(
-        () -> app.api.call("home", obj("force", force, "checkUpdate", true)),
+        () -> {
+          JSONObject args = obj("force", force, "checkUpdate", true, "pageSize", PAGE_SIZE);
+          if (paging) {
+            if (InputLimits.tooLong(searchText, 1000))
+              throw new Api.Error(400, str(R.string.search_too_long));
+            args.put("query", searchText);
+            args.put("folder", project);
+            if (pinned) {
+              JSONArray selected = new JSONArray();
+              for (Map.Entry<String, ?> item : app.prefs.getAll().entrySet())
+                if (item.getKey().startsWith("pin.") && Boolean.TRUE.equals(item.getValue()))
+                  selected.put(item.getKey().substring(4));
+              args.put("favorites", selected);
+            }
+          }
+          return app.api.call("home", args);
+        },
         data -> {
           if (!alive() || request != pendingHome) return;
+          loadingHome = false;
           setIndex(data);
-          app.cache("home", data.toString());
+          displayed = chats.paged ? key : "";
+          if (displayed.isEmpty()) {
+            baseHome = data;
+            app.cache("home", data.toString());
+          }
           online = true;
           cached = true;
           connectionError = "";
@@ -502,46 +700,110 @@ abstract class LibraryActivity extends Ui {
           showCount();
           if (page == TASKS) buildTasks();
           maybeOpen();
+          if (rows != null && !selection().equals(displayed)) filterChanged();
         },
         e -> {
           if (!alive() || request != pendingHome) return;
+          loadingHome = false;
           connectionError = explain(e);
-          online = false;
+          tooLarge = e instanceof Api.Error && ((Api.Error) e).status == 413;
+          online = tooLarge || e instanceof Api.Error && ((Api.Error) e).status == 400;
           showConnection();
-          if (force || !cached) issue(e);
+          if (force || !cached || tooLarge || online) issue(e);
           redrawLists();
         });
+  }
+
+  private void nextPage() {
+    if (!authorized
+        || rows == null
+        || loadingHome
+        || chats.next.isEmpty()
+        || !displayed.equals(selection())) return;
+    String cursor = chats.next;
+    int request = ++pendingHome;
+    loadingHome = true;
+    pageError = false;
+    showMoreChats();
+    app.request(
+        () -> app.api.call("home", obj("pageSize", PAGE_SIZE, "cursor", cursor)),
+        page -> {
+          if (!alive() || request != pendingHome) return;
+          loadingHome = false;
+          if (page.optInt("paging") != 1) {
+            refresh(false);
+            return;
+          }
+          chats.append(page);
+          filter();
+        },
+        e -> {
+          if (!alive() || request != pendingHome) return;
+          loadingHome = false;
+          pageError = true;
+          if (e instanceof Api.Error && ((Api.Error) e).status == 409) {
+            hint(str(R.string.refresh_list));
+            refresh(true);
+          } else {
+            showMoreChats();
+            issue(e);
+          }
+        });
+  }
+
+  private void showMoreChats() {
+    if (rows == null || moreChats == null) return;
+    boolean visible = !chats.next.isEmpty() && displayed.equals(selection());
+    moreChats.setVisibility(visible ? View.VISIBLE : View.GONE);
+    moreChats.setEnabled(!loadingHome);
+    moreChats.setText(
+        loadingHome
+            ? R.string.loading
+            : pageError ? R.string.page_retry : R.string.show_next_chats);
   }
 
   void sync() {
     if (!authorized || syncing) return;
     syncing = true;
     checkedJobs = SystemClock.elapsedRealtime();
+    int route = app.api.routeVersion;
     app.request(
         () -> app.api.call("sync", obj()),
         next -> {
           syncing = false;
-          if (!alive()) return;
+          if (!alive() || route != app.api.routeVersion) return;
           if (!app.watching) app.update(next);
           maybeOpen();
           if (DroidApp.count(app.snapshot) > 0 && app.active == this) app.beginWatch();
         },
         e -> {
           syncing = false;
-          if (alive() && page == TASKS) issue(e);
+          if (alive() && route == app.api.routeVersion && page == TASKS) issue(e);
         });
   }
 
   void pollFallback() {
-    if (alive() && authorized) timer.postDelayed(this::sync, 1800);
+    timer.removeCallbacks(foregroundPoll);
+    if (alive() && authorized && app.active == this) timer.postDelayed(foregroundPoll, 3500);
+  }
+
+  void showWatchStatus() {
+    if (watchNotice != null)
+      watchNotice.setVisibility(authorized && app.watchPaused() ? View.VISIBLE : View.GONE);
   }
 
   void onJobs(JSONObject old, JSONObject next) {
     if (!authorized || !alive()) return;
+    reconcileDrafts(next);
     showCount();
     if (page == THREAD) chatJobs(old, next);
     if (page == TASKS) buildTasks();
-    if (rows != null) filter();
+    if (rows != null) {
+      if (chats.paged) {
+        chats.updateJobs(array(next, "jobs"));
+        rows.notifyDataSetChanged();
+      } else filter();
+    }
     if (DroidApp.count(next) < DroidApp.count(old)) refresh(true);
   }
 
@@ -614,7 +876,10 @@ abstract class LibraryActivity extends Ui {
       final int id = i;
       LinearLayout l = add(nav, col(), 0, MATCH, 1);
       l.setGravity(Gravity.CENTER);
+      l.setSelected(active);
+      l.setContentDescription(names[i]);
       LinearLayout capsule = add(l, row(), 57, 30);
+      capsule.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
       capsule.setGravity(Gravity.CENTER);
       if (active) capsule.setBackground(bg(GREEN, 16));
       add(capsule, symbol(icons[i], color, 22), 24, 24);
@@ -623,21 +888,25 @@ abstract class LibraryActivity extends Ui {
         badge.setBackground(bg(MINT, 9));
       }
       space(l, 3);
-      middle(label(l, names[i], 12, color, active));
+      middle(label(l, names[i], 12, color, active))
+          .setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
       touch(l, 0, 14, () -> switchPage(id));
     }
     showCount();
     showConnection();
     if (tab != MORE && tab != TASKS) redrawLists();
+    if (rows != null && chats.paged && !selection().equals(displayed)) filterChanged();
     if (recentList != null && listStart > 0) recentList.setSelectionFromTop(listStart, listOffset);
   }
 
   void showCount() {
     if (badge == null) return;
     int n = DroidApp.count(app.snapshot);
-    for (JSONObject chat : chats.byId.values()) if (externalTask(chat)) n++;
+    for (JSONObject chat : chats.runningOnPc()) if (externalTask(chat)) n++;
     badge.setVisibility(n > 0 ? View.VISIBLE : View.GONE);
     badge.setText(n > 9 ? "9+" : "" + n);
+    if (nav != null && nav.getChildCount() >= 3)
+      nav.getChildAt(2).setContentDescription(str(R.string.tasks) + (n > 0 ? " · " + n : ""));
   }
 
   boolean externalTask(JSONObject c) {
@@ -664,19 +933,21 @@ abstract class LibraryActivity extends Ui {
   void showConnection() {
     if (connectionText == null) return;
     boolean failed = !connectionError.isEmpty();
-    connectionDot.setBackground(bg(online ? MINT : failed ? AMBER : FAINT, 9));
+    connectionDot.setBackground(bg(failed ? AMBER : online ? MINT : FAINT, 9));
     connectionText.setText(
         app.api.demo != null
             ? str(R.string.demo_status)
-            : online
-                ? str(R.string.pc_online)
-                : failed
-                    ? str(R.string.offline_retry)
-                    : cached ? str(R.string.refreshing) : str(R.string.connecting));
+            : tooLarge
+                ? str(R.string.large_library_short)
+                : online
+                    ? str(R.string.pc_online)
+                    : failed
+                        ? str(R.string.offline_retry)
+                        : cached ? str(R.string.refreshing) : str(R.string.connecting));
   }
 
   void newButton(LinearLayout p) {
-    LinearLayout l = add(p, row(), WRAP, 42);
+    LinearLayout l = add(p, row(), WRAP, 48);
     pad(l, 11, 0, 14, 0);
     add(l, symbol("plus", INK, 18), 20, 22);
     space(l, 4);
@@ -723,10 +994,10 @@ abstract class LibraryActivity extends Ui {
     }
     if (!inside) {
       updatePrompt =
-          inset(add(body, pill("", MINT, GREEN, updates::offer), MATCH, 44), 14, 0, 14, 7);
+          inset(add(body, pill("", MINT, GREEN, updates::offer), MATCH, WRAP), 14, 0, 14, 7);
       showUpdate();
     }
-    LinearLayout tools = inset(add(body, row(), MATCH, 46), 14, 3, 14, 7);
+    LinearLayout tools = inset(add(body, row(), MATCH, 48), 14, 3, 14, 7);
     tools.setBackground(bg(INPUT, 15));
     space(tools, 12);
     add(tools, symbol("search", SUB, 19), 21, 23);
@@ -748,33 +1019,60 @@ abstract class LibraryActivity extends Ui {
           public void changed(String s) {
             query = s;
             cancel.setVisibility(s.isEmpty() ? View.GONE : View.VISIBLE);
-            filter();
+            filterChanged();
             recentList.setSelection(0);
           }
         });
-    LinearLayout head = add(body, row(), MATCH, 40);
+    LinearLayout head = add(body, row(), MATCH, 48);
     pad(head, 17, 0, 5, 0);
     resultLabel = add(head, text("", 13, SUB, true), 0, WRAP, 1);
     Ink star =
         action(head, "star", str(R.string.favorites_only), favoritesOnly ? AMBER : SUB, () -> {});
+    star.setSelected(favoritesOnly);
     star.setOnClickListener(
         v -> {
           favoritesOnly = !favoritesOnly;
+          star.setSelected(favoritesOnly);
           star.style("star", favoritesOnly ? AMBER : SUB);
-          filter();
+          filterChanged();
           recentList.setSelection(0);
         });
     action(head, "refresh", str(R.string.refresh_list), SUB, () -> refresh(true));
     recentList = add(body, list(), MATCH, 0, 1);
     rows = new ChatAdapter();
+    LinearLayout footer = col();
+    moreChats = add(footer, pill("", MINT, PANEL, this::nextPage), MATCH, 52);
+    moreChats.setVisibility(View.GONE);
+    recentList.addFooterView(footer, null, false);
     recentList.setAdapter(rows);
+    recentList.setOnScrollListener(
+        new AbsListView.OnScrollListener() {
+          public void onScrollStateChanged(AbsListView view, int state) {}
+
+          public void onScroll(AbsListView view, int first, int visible, int total) {
+            if (view == recentList
+                && rows != null
+                && first > 0
+                && first + visible >= total - 4
+                && !pageError
+                && !loadingHome
+                && !chats.next.isEmpty()) {
+              view.post(
+                  () -> {
+                    if (view == recentList && !pageError) nextPage();
+                  });
+            }
+          }
+        });
     recentList.setOnItemClickListener(
         (parent, v, i, id) -> {
+          if (i >= rows.items.size()) return;
           JSONObject c = rows.items.get(i);
           open(c, null, ChatIndex.folderOf(c));
         });
     recentList.setOnItemLongClickListener(
         (parent, v, i, id) -> {
+          if (i >= rows.items.size()) return false;
           JSONObject c = rows.items.get(i);
           String tid = value(c, "id");
           LinearLayout l = sheet(shortText(value(c, "title"), 70));
@@ -836,7 +1134,12 @@ abstract class LibraryActivity extends Ui {
         saved ? str(R.string.remove_from_favorites) : str(R.string.add_to_favorites),
         "",
         () -> {
-          app.prefs.edit().putBoolean("pin." + tid, !saved).apply();
+          if (saved) app.prefs.edit().remove("pin." + tid).apply();
+          else app.prefs.edit().putBoolean("pin." + tid, true).apply();
+          if (chats.paged && favoritesOnly) {
+            displayed = "changed";
+            filterChanged();
+          }
           closeSheet();
           filter();
           hint(saved ? str(R.string.removed_from_favorites) : str(R.string.added_to_favorites));
@@ -852,7 +1155,12 @@ abstract class LibraryActivity extends Ui {
     if (rows == null) return;
     boolean searching = !query.trim().isEmpty();
     chats.updateJobs(array(app.snapshot, "jobs"));
-    chats.select(rows.items, folder, query, favoritesOnly ? this::favorite : null);
+    boolean complete = chats.paged && selection().equals(displayed);
+    if (complete) {
+      rows.items.clear();
+      rows.items.addAll(chats.byId.values());
+    } else chats.select(rows.items, folder, query, favoritesOnly ? this::favorite : null);
+    showMoreChats();
     rows.notifyDataSetChanged();
     resultLabel.setText(
         (searching
@@ -861,14 +1169,20 @@ abstract class LibraryActivity extends Ui {
                     ? str(R.string.favorites)
                     : folder.isEmpty() ? str(R.string.recent_chats) : str(R.string.in_this_folder))
             + "  ·  "
-            + rows.getCount());
+            + (complete ? chats.total : rows.getCount()));
     TextView none = (TextView) recentList.getEmptyView();
     none.setText(
-        !cached
-            ? (connectionError.isEmpty() ? str(R.string.loading_chats) : connectionError)
-            : searching
-                ? str(R.string.no_matches)
-                : favoritesOnly ? str(R.string.press_and_hold_a_chat) : str(R.string.no_chats_yet));
+        !complete && chats.paged && loadingHome
+            ? str(R.string.chat_search)
+            : !complete && chats.paged && !connectionError.isEmpty()
+                ? connectionError
+                : !cached
+                    ? (connectionError.isEmpty() ? str(R.string.loading_chats) : connectionError)
+                    : searching
+                        ? str(R.string.no_matches)
+                        : favoritesOnly
+                            ? str(R.string.press_and_hold_a_chat)
+                            : str(R.string.no_chats_yet));
   }
 
   class ChatRow {
@@ -911,7 +1225,9 @@ abstract class LibraryActivity extends Ui {
       boolean live = j != null || externalTask(c);
       icon.style(
           asks ? "alert" : live ? "activity" : saved ? "star" : "chat", asks ? AMBER : color);
-      title.setText(value(c, "title"));
+      String full = value(c, "title");
+      title.setText(searchTitle(full, query.trim()));
+      title.setContentDescription(full);
       String model = modelName(value(c, "model")), effort = value(c, "effort");
       String desc = model.equals(str(R.string.auto)) ? "" : model;
       if (!effort.isEmpty()) desc += (desc.isEmpty() ? "" : "  ·  ") + effortName(effort);
@@ -926,6 +1242,25 @@ abstract class LibraryActivity extends Ui {
       active.setVisibility(live ? View.VISIBLE : View.GONE);
       date.setText(desc.isEmpty() ? "" : when);
     }
+  }
+
+  // Keep the matching part of a long title inside the two-line result.
+  private CharSequence searchTitle(String title, String query) {
+    if (query.isEmpty()) return title;
+    for (int i = 0; i + query.length() <= title.length(); i++) {
+      if (!title.regionMatches(true, i, query, 0, query.length())) continue;
+      int from = i > 18 ? i - 10 : 0;
+      if (from > 0 && Character.isLowSurrogate(title.charAt(from))) from++;
+      SpannableString result = new SpannableString((from == 0 ? "" : "…") + title.substring(from));
+      int start = i - from + (from == 0 ? 0 : 1);
+      result.setSpan(
+          new ForegroundColorSpan(MINT),
+          start,
+          start + query.length(),
+          Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+      return result;
+    }
+    return title;
   }
 
   final class ChatAdapter extends BaseAdapter {
@@ -1042,7 +1377,7 @@ abstract class LibraryActivity extends Ui {
     for (boolean active : new boolean[] {true, false}) {
       if (!active) {
         LinearLayout desktop = null;
-        for (JSONObject chat : chats.byId.values()) {
+        for (JSONObject chat : chats.runningOnPc()) {
           if (!externalTask(chat)) continue;
           if (desktop == null) {
             section(taskList, str(R.string.started_on_your_pc));
@@ -1126,7 +1461,7 @@ abstract class LibraryActivity extends Ui {
         MATCH,
         49);
     space(l, 4);
-    add(l, pill(str(R.string.keep_working), TEXT, 0, this::closeSheet), MATCH, 46);
+    add(l, pill(str(R.string.keep_working), TEXT, 0, this::closeSheet), MATCH, WRAP);
   }
 
   void detail(JSONObject job) {
@@ -1153,16 +1488,19 @@ abstract class LibraryActivity extends Ui {
           space(w, 14);
           if (j.optJSONObject("question") != null)
             primary(w, str(R.string.reply_to_codex), () -> showQuestion(j));
+          if (j.optBoolean("recoverable") && "failed".equals(value(j, "state")))
+            primary(w, str(R.string.restore_draft), () -> restoreDraft(j));
+          savedContinuation(d, w, j);
           if (page != THREAD && !value(j, "chat").isEmpty()) {
             space(w, 5);
-            add(w, pill(str(R.string.open_chat), MINT, GREEN, () -> goJob(j)), MATCH, 46);
+            add(w, pill(str(R.string.open_chat), MINT, GREEN, () -> goJob(j)), MATCH, WRAP);
           }
           if (running(j)) {
             LinearLayout actions = add(w, row(), MATCH, WRAP);
             space(w, 6);
-            add(actions, pill(str(R.string.refresh), SUB, RAISED, () -> detail(j)), 0, 44, 1);
+            add(actions, pill(str(R.string.refresh), SUB, RAISED, () -> detail(j)), 0, WRAP, 1);
             space(actions, 6);
-            add(actions, pill(str(R.string.stop), RED, faint(RED), () -> stop(j)), 0, 44, 1);
+            add(actions, pill(str(R.string.stop), RED, faint(RED), () -> stop(j)), 0, WRAP, 1);
           }
           String prompt = value(j, "prompt"), result = value(j, "result");
           if (!prompt.isEmpty()) {
@@ -1261,7 +1599,7 @@ abstract class LibraryActivity extends Ui {
     pad(t, 10, 10, 10, 10);
     if (diff.length() >= 8000) description(p, str(R.string.showing_the_first_part_of));
     space(p, 10);
-    add(p, pill(str(R.string.back_to_task), MINT, GREEN, () -> detail(j)), MATCH, 46);
+    add(p, pill(str(R.string.back_to_task), MINT, GREEN, () -> detail(j)), MATCH, WRAP);
   }
 
   void orientation() {
@@ -1284,6 +1622,16 @@ abstract class LibraryActivity extends Ui {
     space(titles, 5);
     status(titles);
     action(head, "refresh", str(R.string.refresh), SUB, () -> refresh(true));
+    if (app.api.demo == null) {
+      line(link, 60);
+      option(
+          link,
+          "monitor",
+          BLUE,
+          str(R.string.change_address),
+          str(R.string.change_address_hint),
+          this::changeAddress);
+    }
     line(link, 60);
     option(
         link,
@@ -1333,21 +1681,38 @@ abstract class LibraryActivity extends Ui {
         "activity",
         MINT,
         str(R.string.data_transfer),
-        app.api.mobile ? str(R.string.small_chunks) : str(R.string.whole_files),
+        app.api.mobile
+            ? str(
+                app.api.block == Wire.BLOCK
+                    ? R.string.legacy_chunks
+                    : app.api.block == Wire.SMALL ? R.string.tiny_chunks : R.string.small_chunks)
+            : str(R.string.whole_files),
         () -> {
           LinearLayout panel = sheet(str(R.string.data_transfer));
           choice(
               panel,
               str(R.string.small_chunks),
               str(R.string.recommended_for_mobile_networks_and),
-              app.api.mobile,
-              () -> network(true));
+              app.api.mobile && app.api.block == Wire.NORMAL,
+              () -> network(true, Wire.NORMAL));
+          choice(
+              panel,
+              str(R.string.tiny_chunks),
+              str(R.string.tiny_chunks_hint),
+              app.api.mobile && app.api.block == Wire.SMALL,
+              () -> network(true, Wire.SMALL));
+          choice(
+              panel,
+              str(R.string.legacy_chunks),
+              str(R.string.legacy_chunks_hint),
+              app.api.mobile && app.api.block == Wire.BLOCK,
+              () -> network(true, Wire.BLOCK));
           choice(
               panel,
               str(R.string.whole_files),
               str(R.string.fast_network),
               !app.api.mobile,
-              () -> network(false));
+              () -> network(false, Wire.NORMAL));
         });
     line(settings, 60);
     int sz = app.prefs.getInt("size", 16);
@@ -1456,7 +1821,9 @@ abstract class LibraryActivity extends Ui {
     library(MORE);
   }
 
-  void network(boolean mobile) {
+  void network(boolean mobile, int block) {
+    app.api.block = block;
+    app.prefs.edit().putInt("blockSize", block).apply();
     app.api.mobile = mobile;
     pref("mobile", mobile);
   }
@@ -1527,7 +1894,7 @@ abstract class LibraryActivity extends Ui {
             } else description(p, s);
           }
           space(p, 10);
-          add(p, pill(str(R.string.refresh), MINT, GREEN, this::limits), MATCH, 46);
+          add(p, pill(str(R.string.refresh), MINT, GREEN, this::limits), MATCH, WRAP);
         },
         e -> {
           if (sheet == d) wait.setText(explain(e));
@@ -1540,6 +1907,54 @@ abstract class LibraryActivity extends Ui {
     updatePrompt.setVisibility(v != null ? View.VISIBLE : View.GONE);
     if (v != null)
       updatePrompt.setText(str(R.string.update_prefix) + v.optString("version") + "  →");
+  }
+
+  private void savedContinuation(Dialog dialog, LinearLayout panel, JSONObject job) {
+    if (app.api.demo != null || value(job, "chat").isEmpty()) return;
+    int auth = app.authGeneration;
+    app.disk.execute(
+        () -> {
+          if (auth != app.authGeneration) return;
+          try {
+            String backup = app.api.get("conflict." + value(job, "id"));
+            if (backup.isEmpty()) return;
+            JSONObject data = new JSONObject(backup);
+            JSONObject saved =
+                obj(
+                    "id",
+                    value(job, "id"),
+                    "chat",
+                    value(job, "chat"),
+                    "title",
+                    value(job, "title"),
+                    "state",
+                    value(job, "state"),
+                    "folder",
+                    value(job, "folder"),
+                    "prompt",
+                    value(data, "text"),
+                    "mode",
+                    value(data, "mode"),
+                    "effort",
+                    value(data, "effort"),
+                    "model",
+                    value(data, "model"),
+                    "recoverFiles",
+                    array(data, "files"));
+            app.ui.post(
+                () -> {
+                  if (auth != app.authGeneration || !alive() || sheet != dialog) return;
+                  section(panel, str(R.string.saved_continuation));
+                  String text = value(saved, "prompt");
+                  if (!text.isEmpty()) {
+                    label(panel, shortText(text, 500), 14, TEXT, false);
+                    option(panel, "copy", SUB, str(R.string.copy_prompt), "", () -> copy(text));
+                  }
+                  primary(panel, str(R.string.restore_draft), () -> restoreDraft(saved));
+                });
+          } catch (JSONException ignored) {
+          }
+        });
   }
 
   @Override

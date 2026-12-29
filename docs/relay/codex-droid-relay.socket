@@ -1,0 +1,12 @@
+[Unit]
+Description=Codex Droid dedicated TCP listener on the VPS
+
+[Socket]
+# Replace this documentation address with an address on your own VPS.
+ListenStream=192.0.2.10:19443
+FreeBind=true
+Backlog=64
+NoDelay=true
+
+[Install]
+WantedBy=sockets.target

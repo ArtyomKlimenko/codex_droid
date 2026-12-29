@@ -1,6 +1,7 @@
 import asyncio
 import gzip
 import hashlib
+import io
 import json
 import os
 import secrets
@@ -36,7 +37,7 @@ class MobileTransfers(unittest.IsolatedAsyncioTestCase):
         async with self.client.post("/v1/" + op, headers={**self.headers, **(extra or {})}, **data) as res:
             content = await res.read()
             self.assertEqual(res.status, status, op)
-            self.assertLessEqual(len(content), BLOCK)
+            self.assertLessEqual(len(content), int(res.headers.get("X-Droid-Block", BLOCK)))
             return res.headers, content
 
     async def call(self, op, payload, status=200):
@@ -81,6 +82,57 @@ class MobileTransfers(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bytes(result), raw)
         self.assertEqual(saved.id, hashlib.sha256(("mobile0\0Файл.bin\0").encode() + raw).hexdigest()[:32])
         await self.post("download", dict(chat="mobile0", file=saved.id, offset=3), 400)
+
+    async def test_negotiate_blocks_and_replay_one_range(self):
+        raw = secrets.token_bytes(6 * 1024**2)
+        name = "six.bin"
+        doc = self.s.lib.files("mobile0").save(name, io.BytesIO(raw))
+        for size in (65536, 262144):
+            self.headers["X-Droid-Block"] = str(size)
+            transfer = await self.call("begin", dict(kind="upload"))
+            self.assertEqual(transfer["block"], size)
+            received = bytearray()
+            sent = 0
+            for pos in range(0, len(raw), size):
+                part = raw[pos : pos + size]
+                args = dict(chat="mobile0", file=doc.id, offset=pos)
+                h, data = await self.post("download", args)
+                self.assertEqual(int(h["X-Droid-Block"]), size)
+                self.assertEqual(int(h[OFFSET]), pos)
+                if pos == size:
+                    h, retry = await self.post("download", args)
+                    self.assertEqual(retry, data)
+                received.extend(data)
+                sent += 1
+                await self.post("part", part, extra={ID: transfer["id"], OFFSET: str(pos)})
+            self.assertLess(sent, 100)
+            self.assertEqual(received, raw)
+            data = dict(id=transfer["id"], size=len(raw), name=name, sha256=hashlib.sha256(raw).hexdigest())
+            finished = await self.call("finish", data)
+            self.assertEqual((self.s.jobs.inbox / finished["id"]).read_bytes(), raw)
+        self.headers["X-Droid-Block"] = "9999999"
+        self.assertEqual((await self.call("begin", dict(kind="json")))["block"], BLOCK)
+        h, data = await self.post("download", dict(chat="mobile0", file=doc.id))
+        self.assertEqual(len(data), BLOCK)
+
+    async def test_compressed_packets_pin_negotiated_size(self):
+        raw = secrets.token_hex(36000)
+        self.headers["X-Droid-Block"] = str(65536)
+        self.s.lib.adapter.history["mobile0"] = ["Codex · " + raw]
+        # A JSON response larger than the agreed range, even after compression.
+        original = self.s.lib.adapter.records["mobile0"]
+        self.s.lib.adapter.records = {
+            f"x{i}": dict(original, id=f"x{i}", title=secrets.token_hex(86)) for i in range(1200)
+        }
+        h, part = await self.post("home", {})
+        self.assertEqual(len(part), 65536)
+        self.assertEqual(int(h["X-Droid-Block"]), 65536)
+        self.headers.pop("X-Droid-Block")
+        for pos in range(65536, int(h[TOTAL]), 65536):
+            headers, more = await self.post("packet", dict(id=h[ID], offset=pos))
+            self.assertEqual(int(headers[OFFSET]), pos)
+            part += more
+        self.assertEqual(len(json.loads(gzip.decompress(part))["chats"]), 1200)
 
     async def test_voice_parts_are_removed(self):
         raw = secrets.token_bytes(3 * BLOCK + 17)

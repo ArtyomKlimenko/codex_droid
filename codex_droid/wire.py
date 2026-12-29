@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import os
 import secrets
+import stat
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -15,13 +16,17 @@ from pathlib import Path
 
 from aiohttp import web
 
+from .chat_files import FILE_ID
 from .jobs import MAX_FILE
 from .lang import tr
 from .library import Problem
 from .pairing import digest
 
 BLOCK = 11 * 1024
-MAX_JSON = 384 * 1024
+BLOCK_HEADER = "X-Droid-Block"
+BLOCKS = (BLOCK, 64 * 1024, 256 * 1024)
+# An escaped supplementary Unicode character may occupy 12 JSON bytes.
+MAX_JSON = 1024 * 1024
 MAX_VOICE = 12 * 1024 * 1024
 LIMITS = {"upload": MAX_FILE, "voice": MAX_VOICE, "json": MAX_JSON}
 DEVICE = web.RequestKey("device", str) if hasattr(web, "RequestKey") else "device"
@@ -40,6 +45,7 @@ class Upload:
     kind: str
     path: Path
     expires: float
+    block: int = BLOCK
     parts: dict[int, int] = field(default_factory=dict)
 
 
@@ -47,8 +53,13 @@ def mobile(req):
     return req.headers.get(MOBILE) == "1"
 
 
-def offset(value, maximum):
-    if type(value) is not int or value < 0 or value >= maximum or value % BLOCK:
+def negotiated(req):
+    proposed = req.headers.get(BLOCK_HEADER)
+    return next((n for n in BLOCKS if str(n) == proposed), BLOCK)
+
+
+def offset(value, maximum, block=BLOCK):
+    if type(value) is not int or value < 0 or value >= maximum or value % block:
         raise Problem(tr("Некорректная позиция в файле.", "Invalid file offset."))
     return value
 
@@ -64,8 +75,17 @@ class Transfers:
     def __init__(self, root):
         self.root = root / "transfers"
         self.root.mkdir(mode=0o700, exist_ok=True)
+        if not stat.S_ISDIR(self.root.lstat().st_mode):
+            raise ValueError("The transfers directory must be a local directory.")
         for file in self.root.glob("*.part"):
-            file.unlink(missing_ok=True)
+            if not FILE_ID.fullmatch(file.stem):
+                continue
+            try:
+                info = file.lstat()
+                if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                    file.unlink()
+            except FileNotFoundError:
+                pass
         self.writes: dict[str, Upload] = {}
         self.reads = OrderedDict()
 
@@ -75,11 +95,11 @@ class Transfers:
             if close or entry.expires < now:
                 self.writes.pop(key)
                 entry.path.unlink(missing_ok=True)
-        for key, (_, expires, _) in tuple(self.reads.items()):
+        for key, (_, expires, _, _) in tuple(self.reads.items()):
             if close or expires < now:
                 self.reads.pop(key)
 
-    def start(self, device, kind):
+    def start(self, device, kind, block=BLOCK):
         self.expire()
         if not isinstance(kind, str) or kind not in LIMITS:
             raise Problem(tr("Неверный тип файла.", "Invalid file type."))
@@ -94,8 +114,8 @@ class Transfers:
         key = secrets.token_hex(16)
         tmp = self.root / (key + ".part")
         tmp.touch(mode=0o600, exist_ok=False)
-        self.writes[key] = Upload(digest(device), kind, tmp, time.monotonic() + 300)
-        return dict(id=key, block=BLOCK)
+        self.writes[key] = Upload(digest(device), kind, tmp, time.monotonic() + 300, block)
+        return dict(id=key, block=block)
 
     def entry(self, key, device):
         if not isinstance(key, str):
@@ -120,8 +140,8 @@ class Transfers:
     def write(self, device, key, start, body):
         entry = self.entry(key, device)
         limit = LIMITS[entry.kind]
-        offset(start, limit)
-        if not 0 < len(body) <= BLOCK or start + len(body) > limit:
+        offset(start, limit, entry.block)
+        if not 0 < len(body) <= entry.block or start + len(body) > limit:
             raise Problem(tr("Файл слишком большой.", "File too large."), 413)
         # Repeated parts can safely replace the same range. Verify the whole file at commit.
         with entry.path.open("r+b", buffering=0) as f:
@@ -146,7 +166,7 @@ class Transfers:
         ):
             raise Problem(tr("Неверные сведения о файле.", "Invalid file metadata."))
         if entry.path.stat().st_size != n or any(
-            entry.parts.get(i) != min(BLOCK, n - i) for i in range(0, n, BLOCK)
+            entry.parts.get(i) != min(entry.block, n - i) for i in range(0, n, entry.block)
         ):
             raise Problem(tr("Получены не все части файла.", "Some chunks were not received."), 409)
         # After this point no more requests can modify a verified upload.
@@ -172,24 +192,25 @@ class Transfers:
         if response.content_type != "application/json" or not raw or len(raw) < 1024:
             return response
         data = gzip.compress(raw, 3) if len(raw) < 80000 else await asyncio.to_thread(gzip.compress, raw, 3)
-        headers = {**HEADER, ENCODING: "gzip", TOTAL: str(len(data))}
-        if len(data) > BLOCK:
+        block = negotiated(req)
+        headers = {**HEADER, ENCODING: "gzip", TOTAL: str(len(data)), BLOCK_HEADER: str(block)}
+        if len(data) > block:
             self.expire()
             key = secrets.token_hex(16)
             headers[ID] = key
-            self.reads[key] = (digest(req[DEVICE]), time.monotonic() + 180, data)
+            self.reads[key] = (digest(req[DEVICE]), time.monotonic() + 180, data, block)
             while len(self.reads) > 24 or sum(len(row[2]) for row in self.reads.values()) > 12 * 1024**2:
                 self.reads.popitem(last=False)
-        return web.Response(body=data[:BLOCK], content_type="application/octet-stream", headers=headers)
+        return web.Response(body=data[:block], content_type="application/octet-stream", headers=headers)
 
     def packet(self, device, args):
         info = self.reads.get(args.get("id"))
         if not info or info[0] != digest(device) or info[1] < time.monotonic():
             raise Problem(tr("Ответ устарел. Обновите экран.", "Reply expired. Refresh the screen."), 409)
-        data = info[2]
-        start = offset(args.get("offset"), len(data))
+        data, block = info[2], info[3]
+        start = offset(args.get("offset"), len(data), block)
         return web.Response(
-            body=data[start : start + BLOCK],
+            body=data[start : start + block],
             content_type="application/octet-stream",
-            headers={**HEADER, OFFSET: str(start), TOTAL: str(len(data))},
+            headers={**HEADER, OFFSET: str(start), TOTAL: str(len(data)), BLOCK_HEADER: str(block)},
         )
