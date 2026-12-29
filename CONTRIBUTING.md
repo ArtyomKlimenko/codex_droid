@@ -40,10 +40,16 @@ Use a dedicated emulator for testing. A development key cannot install over a pu
 2. With a disposable profile and a trusted PC, pair once, restart Android and reopen the same chat. Revoke access and verify that the next server response returns the app to setup.
 3. Exercise a long reply, attachment round-trip, background question, cancellation and reconnection. Check both English and Russian at 360 dp width.
 4. In the **Reduce battery use** demo, swipe to the final column and open the table. Check the first column and the navigation arrows after rotating the phone. For longer replies, try a 150-row table and a fenced log over 4,800 characters. Verify that copying includes the last line and that you can zoom and pan a chart attachment.
+5. On an isolated emulator, test a newer release, a current build, loss of connectivity, a corrupt APK and a different signer. Check that the first request fetches only metadata, the notification opens the update panel without pairing, and the banner works with notifications off. Turn off automatic checks and verify that the scheduled job is gone. Keep test builds on a separate signing key.
 
 ## Release notes for maintainers
 
-Increase `VERSION_CODE` and `__version__` in `codex_droid/__init__.py` together. Update the versioned wheel links in both readmes. Build a clean wheel and run `./build.sh release`. Check the version and signature using `apksigner verify --verbose --print-certs`. Run `python scripts/check_release.py out/Codex-Droid.apk dist/*.whl` and manually inspect the diff and archives before publishing. Release assets include the APK, the Python wheel and `SHA256SUMS`. GitHub CI only builds a debug APK.
+The phone must be able to discover and install the next release in the app. GitHub CI only builds a debug APK. For each stable release follow this checklist.
+
+1. Increase `VERSION_CODE` and `__version__` in `codex_droid/__init__.py` together. Update the wheel links in both readmes. Build one clean wheel in `dist/` and run `./build.sh release`. The build generates `out/update.json` from the signed APK.
+2. Compare `apksigner verify --verbose --print-certs` with the previous public APK. Run `python scripts/check_release.py out/Codex-Droid.apk dist/*.whl` and inspect the diff and archives. Test an upgrade over the previous release with a disposable pairing. Confirm the old chats are still available.
+3. Draft the tag `vX.Y.Z` at the tested commit. Attach `Codex-Droid.apk`, `update.json`, the versioned wheel and `SHA256SUMS` covering the other three files. Preserve the exact filenames. Download the draft and verify against local checksums before marking it latest.
+4. Fetch [update.json](https://github.com/ArtyomKlimenko/codex_droid/releases/latest/download/update.json) and the [stable APK link](https://github.com/ArtyomKlimenko/codex_droid/releases/latest/download/Codex-Droid.apk) without credentials. Verify the bytes match the versioned files and the app reports the new build as current.
 
 Signing files are created outside the repository in `~/.local/share/codex-droid-signing`, configurable via `DROID_SIGNING_DIR`. Keep a secure backup of the release key and password. A new key cannot update older installations. Never commit signing material, local bridge state or personal test data. Distribute forks under a distinct application ID and your own signing key.
 

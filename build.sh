@@ -65,4 +65,7 @@ if [[ -f "$out" ]]; then
 fi
 install -m 600 "$build/app.apk" "$out.tmp"
 mv "$out.tmp" "$out"
+if [[ "$mode" == release ]]; then
+    python3 scripts/update_manifest.py "$out" out/update.json
+fi
 sha256sum "$out"

@@ -17,8 +17,6 @@ import org.json.*;
 /** Only a signed upgrade of this package may reach Android's installer. */
 final class Updates {
   private static final int PERMISSION = 84, INSTALL = 85;
-  private static final int FLAGS =
-      PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.GET_SIGNATURES;
   private static final String PENDING = "update.pending";
   private final LibraryActivity screen;
   private final DroidApp app;
@@ -30,17 +28,17 @@ final class Updates {
     this.screen = screen;
     app = screen.app;
     ready = UpdateFileProvider.file(app);
-    try {
-      installed = app.getPackageManager().getPackageInfo(app.getPackageName(), FLAGS);
-    } catch (PackageManager.NameNotFoundException e) {
-      throw new IllegalStateException(e);
-    }
+    installed = app.releases.installed;
     JSONObject pending = pending();
-    if (pending == null || !newer(pending)) clear();
+    if (!app.releases.newer(pending)) clear();
   }
 
-  boolean newer(JSONObject v) {
-    return v != null && v.optLong("code") > installed.getLongVersionCode();
+  JSONObject best() {
+    JSONObject pc = screen.release;
+    JSONObject github = app.releases.available();
+    if (app.api.demo != null) return null;
+    if (!app.releases.newer(pc)) return github;
+    return github == null || pc.optLong("code") > github.optLong("code") ? pc : github;
   }
 
   private JSONObject pending() {
@@ -53,64 +51,108 @@ final class Updates {
 
   void clear() {
     ready.delete();
-    app.prefs.edit().remove(PENDING).apply();
+    app.prefs.edit().remove(PENDING).remove("update.github").apply();
   }
 
   void check() {
+    open(true);
+  }
+
+  void offer() {
+    open(false);
+  }
+
+  private void open(boolean refresh) {
+    if (app.api.demo != null) {
+      screen.hint(str(R.string.demo_updates));
+      return;
+    }
     if (busy) {
       screen.hint(str(R.string.already_downloading_the_update));
       return;
     }
     LinearLayout l = screen.sheet(str(R.string.updates));
     Dialog dialog = screen.sheet;
-    TextView info = screen.description(l, str(R.string.checking_the_pc_for_updates));
-    if (app.api.demo == null) {
+    TextView info = screen.description(l, str(R.string.checking_github));
+    LinearLayout actions = screen.add(l, screen.col(), Ui.MATCH, Ui.WRAP);
+    screen.space(l, 12);
+    CheckBox auto = screen.add(l, new CheckBox(screen), Ui.MATCH, Ui.WRAP);
+    auto.setTextColor(Ui.TEXT);
+    auto.setMinHeight(screen.dp(44));
+    auto.setText(R.string.automatic_updates);
+    auto.setChecked(app.releases.automatic());
+    auto.setOnCheckedChangeListener((b, on) -> app.releases.automatic(on));
+    screen.description(l, str(R.string.automatic_updates_hint));
+    if (!app.getSystemService(NotificationManager.class).areNotificationsEnabled()) {
       screen.space(l, 10);
       screen.add(
           l,
           screen.pill(
-              str(R.string.release_page),
+              str(R.string.notification_settings),
               Ui.BLUE,
               screen.faint(Ui.BLUE),
-              () -> {
-                try {
-                  screen.startActivity(
-                      new Intent(
-                          Intent.ACTION_VIEW,
-                          Uri.parse(
-                              "https://github.com/ArtyomKlimenko/codex_droid/releases/latest")));
-                } catch (ActivityNotFoundException ex) {
-                  screen.hint(str(R.string.cannot_open_link_in_a));
-                }
-              }),
+              screen::notificationSettings),
           Ui.MATCH,
           46);
     }
+    if (screen.authorized) {
+      screen.space(l, 10);
+      screen.add(
+          l,
+          screen.pill(str(R.string.check_pc), Ui.BLUE, screen.faint(Ui.BLUE), this::checkPc),
+          Ui.MATCH,
+          46);
+    }
+    if (!refresh && best() != null) {
+      show(actions, info, best());
+      return;
+    }
+    app.releases.check(
+        true,
+        result -> {
+          if (dialog != screen.sheet || !screen.alive()) return;
+          JSONObject v = best();
+          if (v != null) show(actions, info, v);
+          else if (result != null)
+            info.setText(screen.getString(R.string.github_current, installed.versionName));
+          else {
+            info.setText(str(R.string.github_unavailable));
+            screen.primary(actions, str(R.string.retry), this::check);
+          }
+        });
+  }
+
+  private void checkPc() {
+    LinearLayout l = screen.sheet(str(R.string.updates));
+    Dialog dialog = screen.sheet;
+    TextView info = screen.description(l, str(R.string.checking_the_pc_for_updates));
     app.request(
         () -> app.api.call("version", obj()),
         v -> {
           if (dialog != screen.sheet || !screen.alive()) return;
-          if (!newer(v)) {
-            info.setText(str(R.string.version_current) + installed.versionName + ".");
-            return;
-          }
-          if (!v.optString("sha256").matches("[a-f0-9]{64}")
-              || v.optLong("size") <= 0
-              || v.optLong("size") > 52L * 1024 * 1024) {
+          screen.release = v;
+          screen.showUpdate();
+          if (app.releases.newer(v)) show(l, info, v);
+          else if (v.optLong("code") > installed.getLongVersionCode())
             info.setText(str(R.string.update_temporarily_unavailable));
-            return;
-          }
-          info.setText(
-              "Codex Droid "
-                  + v.optString("version")
-                  + "  ·  "
-                  + Ui.bytes(v.optLong("size"))
-                  + str(R.string.update_help));
-          screen.primary(l, str(R.string.install_update), () -> prepare(v));
+          else info.setText(str(R.string.version_current) + installed.versionName + ".");
         },
         e -> {
           if (dialog == screen.sheet) info.setText(explain(e));
         });
+  }
+
+  private void show(LinearLayout actions, TextView info, JSONObject v) {
+    boolean github = v == app.releases.available();
+    info.setText(
+        "Codex Droid "
+            + v.optString("version")
+            + "  ·  "
+            + Ui.bytes(v.optLong("size"))
+            + "  ·  "
+            + (github ? "GitHub" : str(R.string.update_pc))
+            + str(R.string.update_help));
+    screen.primary(actions, str(R.string.install_update), () -> prepare(v, github));
   }
 
   private static Signature[] signers(PackageInfo p) {
@@ -127,21 +169,33 @@ final class Updates {
     }
     if (!hex(sha.digest()).equals(v.optString("sha256")))
       throw new Api.Error(409, str(R.string.update_is_damaged));
-    PackageInfo apk = app.getPackageManager().getPackageArchiveInfo(file.getPath(), FLAGS);
+    PackageInfo apk =
+        app.getPackageManager()
+            .getPackageArchiveInfo(
+                file.getPath(),
+                PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.GET_SIGNATURES);
+    boolean debug = (installed.applicationInfo.flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
     if (apk == null
+        || apk.applicationInfo == null
         || !installed.packageName.equals(apk.packageName)
-        || !newer(v)
+        || !app.releases.newer(v)
         || apk.getLongVersionCode() != v.optLong("code")
         || !v.optString("version").equals(apk.versionName)
-        || ((apk.applicationInfo.flags ^ installed.applicationInfo.flags)
-                & ApplicationInfo.FLAG_DEBUGGABLE)
-            != 0) throw new Api.Error(409, str(R.string.update_is_for_a_different));
+        || (!debug && (apk.applicationInfo.flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0))
+      throw new Api.Error(409, str(R.string.update_is_for_a_different));
     Signature[] expected = signers(installed);
     if (expected == null || expected.length == 0 || !Arrays.equals(expected, signers(apk)))
       throw new Api.Error(409, str(R.string.signature_mismatch_installation_cancelled));
+    // Android 15 can omit FLAG_DEBUGGABLE for an archive. Check the signed channel as well.
+    JSONObject packaged = new JSONObject(ReleaseSource.packaged(file));
+    if (!(debug ? "debug" : "release").equals(packaged.optString("channel"))
+        || !apk.versionName.equals(packaged.optString("version"))
+        || apk.getLongVersionCode() != packaged.optLong("code"))
+      throw new Api.Error(409, str(R.string.update_is_for_a_different));
   }
 
-  private void prepare(JSONObject v) {
+  private void prepare(JSONObject v, boolean github) {
+    if (!app.releases.newer(v) || app.api.demo != null) return;
     if (busy) return;
     busy = true;
     LinearLayout panel = screen.sheet(str(R.string.codex_droid_update));
@@ -182,13 +236,24 @@ final class Updates {
           File partial = File.createTempFile("update-", ".part.apk", app.getCacheDir());
           try {
             try (FileOutputStream out = new FileOutputStream(partial)) {
-              app.api.download(obj("sha256", v.getString("sha256")), out, true, progress);
+              if (github) {
+                try {
+                  ReleaseSource.download(
+                      v.getString("version"), v.getLong("size"), out, progress::update);
+                } catch (IOException e) {
+                  throw new Api.Error(503, str(R.string.github_download_failed));
+                }
+              } else app.api.download(obj("sha256", v.getString("sha256")), out, true, progress);
               out.getFD().sync();
             }
             verify(partial, v);
             if (!partial.renameTo(ready))
               throw new Api.Error(500, str(R.string.could_not_prepare_the_update));
-            app.prefs.edit().putString(PENDING, v.toString()).apply();
+            app.prefs
+                .edit()
+                .putString(PENDING, v.toString())
+                .putBoolean("update.github", github)
+                .apply();
           } finally {
             partial.delete();
           }
@@ -198,7 +263,7 @@ final class Updates {
           busy = false;
           if (!screen.alive() || screen.sheet != dialog || app.active != screen) return;
           screen.closeSheet();
-          install();
+          install(github);
         },
         e -> {
           busy = false;
@@ -209,8 +274,8 @@ final class Updates {
         });
   }
 
-  private void install() {
-    if (!ready.isFile() || !screen.authorized) return;
+  private void install(boolean github) {
+    if (!ready.isFile() || (!screen.authorized && !github) || app.api.demo != null) return;
     try {
       if (!app.getPackageManager().canRequestPackageInstalls()) {
         LinearLayout panel = screen.sheet(str(R.string.android_permission));
@@ -251,7 +316,7 @@ final class Updates {
         return;
       }
       JSONObject v = pending();
-      if (newer(v)) prepare(v);
+      if (app.releases.newer(v)) prepare(v, app.prefs.getBoolean("update.github", false));
     } else if (request == INSTALL) {
       if (result == Activity.RESULT_OK) clear();
       else if (result != Activity.RESULT_CANCELED)

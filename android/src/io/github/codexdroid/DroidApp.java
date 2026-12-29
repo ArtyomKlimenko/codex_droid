@@ -19,6 +19,7 @@ public final class DroidApp extends Application {
   final ExecutorService pool = Executors.newFixedThreadPool(4);
   final ExecutorService disk = Executors.newSingleThreadExecutor();
   Api api;
+  ReleaseChecks releases;
   SharedPreferences prefs;
   volatile JSONObject snapshot = obj();
   volatile int submitting;
@@ -33,6 +34,7 @@ public final class DroidApp extends Application {
     resources = getApplicationContext();
     prefs = getSharedPreferences("settings", MODE_PRIVATE);
     api = new Api(this);
+    releases = new ReleaseChecks(this);
     Watcher.channels(this);
   }
 

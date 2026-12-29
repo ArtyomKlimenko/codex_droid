@@ -8,8 +8,14 @@ Codex Droid is a **single-owner remote control** for a local Codex installation.
 - A ten-digit pairing code is single-use, valid for five minutes and limited to six wrong attempts. It is printed in an interactive terminal. The phone generates a random 32-byte device credential. The PC stores hashes of the code and device credential. Pairing another device replaces the previous credential.
 - One session can browse the owner's Codex chats and submit work with the owner's Codex permissions. Project filtering is an organizational feature. The app does not reduce a permissive local Codex policy. Review local workspace, sandbox, tool and approval settings before pairing.
 - Never expose the local Codex app-server or this bridge to the public internet. Use private networking and a host firewall. Keep the computer, CLI and Android OS updated. A private IP address alone cannot establish trust.
-- The app includes no analytics service. The pairing and chat flow contacts the selected bridge. Tapping the GitHub guide or release link opens the browser. The optional voice installer contacts Hugging Face to fetch model files. Local Codex may use configured providers, tools and integrations.
+- The app includes no analytics service. Pairing and chats use the selected bridge. The optional voice installer contacts Hugging Face to fetch model files. Local Codex may use configured providers, tools and integrations.
 - Treat files, messages and model output as untrusted input. Never approve an action you do not understand. The app cannot guarantee that model output or logs contain no secrets.
+
+## Android updates
+
+Starting with 1.2.0, Codex Droid requests a small public `update.json` from GitHub Releases on first use and periodically, including before pairing. GitHub and its download hosts see the network IP address, requested asset and a generic updater user agent. These HTTPS requests contain no bridge credentials, PC address, chat data or device identifier. No new checks start during the offline demo. Disable automatic checks in **More → Check for updates** or **Check for updates** on the setup screen.
+
+Only tapping **Install update** starts an APK download. The app builds the URL from a fixed repository and a numeric version, restricts HTTPS redirects to GitHub release hosts, and checks file size and SHA-256. For both GitHub and paired-PC updates it also verifies the package name, higher version code, version name, build channel and matching signing certificates before handing the file to the Android installer. Android asks for confirmation.
 
 ## Local data
 

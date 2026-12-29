@@ -58,7 +58,15 @@ For a source installation, install `python -m pip install '.[voice]'` in your vi
 
 ## Updating
 
-Download the new APK from [Releases](https://github.com/ArtyomKlimenko/codex_droid/releases) and install it over the previous version. To offer it from your PC, copy the verified file to `~/.local/state/codex-droid/update.apk` and use **More → Check for updates**. This checks your PC. The GitHub button opens the public release page only when tapped. The Android installer requires confirmation. Builds signed with another key cannot update an existing installation.
+**Android 1.2.0 and later.** The app checks the latest stable GitHub release on startup and about every 12 hours when connected. The background schedule depends on Android. A small version file is enough to check. The PC may be off.
+
+1. Tap the notification or the banner on the Chats or setup screen. You can also tap **More → Check for updates** at any time. Exit the offline demo first.
+2. Tap **Install update** to download and verify the APK inside Codex Droid.
+3. If prompted, open settings, allow installs from Codex Droid and go back. Confirm the upgrade in Android. Keep the existing app installed to retain pairing and local data.
+
+You can turn off **Check GitHub automatically** in the update panel. With system notifications disabled, available updates still appear in the app. If GitHub is unreachable on the phone, a paired PC can offer a verified APK as `update.apk` in the bridge state directory. Choose **Check for an update on the PC**.
+
+**Android 1.0.0 and 1.1.0.** These builds only check the paired PC. Run the [one-time command in the 1.2.0 notes](https://github.com/ArtyomKlimenko/codex_droid/releases/tag/v1.2.0) on that PC as the bridge user. It verifies the download and puts `update.apk` in `~/.local/state/codex-droid` or `CODEX_DROID_HOME`. Open **More → Check for updates** on the phone and confirm the upgrade. The existing bridge can stay running.
 
 To update the bridge, stop it after active tasks finish and install the new wheel URL with `pipx install --force "URL"`. Use the actual versioned wheel link from Releases. Keep your state directory private.
 

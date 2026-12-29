@@ -9,6 +9,11 @@ import subprocess
 from pathlib import Path
 from zipfile import ZipFile
 
+if __package__:
+    from .update_manifest import describe
+else:
+    from update_manifest import describe
+
 ROOT = Path(__file__).resolve().parents[1]
 # This is a guardrail, not a substitute for review or secret scanning.
 PRIVATE_SUFFIXES = {
@@ -63,6 +68,10 @@ def check_source():
 
 
 def check_archives(apk, wheel, channel):
+    if channel == "release":
+        manifest = Path(apk).with_name("update.json")
+        require(manifest.is_file(), "missing update.json beside the signed APK")
+        require(json.loads(manifest.read_text()) == describe(Path(apk)), "update.json differs from APK")
     package = ast.parse((ROOT / "codex_droid/__init__.py").read_text())
     version = {
         n.targets[0].id: ast.literal_eval(n.value) for n in package.body if isinstance(n, ast.Assign)

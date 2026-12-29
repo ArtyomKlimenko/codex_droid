@@ -160,9 +160,12 @@ abstract class LibraryActivity extends Ui {
               () -> {
                 if (!alive()) return;
                 ready = true;
-                receive(initial);
+                boolean update = ReleaseChecks.OPEN.equals(getIntent().getAction());
+                if (!update) receive(initial);
                 if (!app.api.connected()) pairPage("");
                 else connected(data);
+                if (update) openUpdate();
+                if (app.active == this) app.releases.foreground();
               });
         });
   }
@@ -171,7 +174,14 @@ abstract class LibraryActivity extends Ui {
   protected void onNewIntent(Intent intent) {
     super.onNewIntent(intent);
     setIntent(intent);
-    if (ready) receive(intent);
+    if (!ready) return;
+    if (ReleaseChecks.OPEN.equals(intent.getAction())) openUpdate();
+    else receive(intent);
+  }
+
+  private void openUpdate() {
+    setIntent(new Intent(this, MainActivity.class));
+    if (updates.best() != null) updates.offer();
   }
 
   @Override
@@ -179,6 +189,8 @@ abstract class LibraryActivity extends Ui {
     super.onResume();
     app.active = (MainActivity) this;
     if (!ready) return;
+    app.releases.foreground();
+    showUpdate();
     if (authorized && !app.api.connected()) {
       disconnected();
       return;
@@ -246,6 +258,8 @@ abstract class LibraryActivity extends Ui {
     title.setLetterSpacing(-.04f);
     space(c, 7);
     middle(label(c, str(R.string.your_codex_projects_on_your), 15, SUB, false));
+    updatePrompt = inset(add(c, pill("", MINT, GREEN, updates::offer), MATCH, 46), 0, 14, 0, 0);
+    showUpdate();
     space(c, 28);
     LinearLayout panel = card(c);
     pad(panel, 17, 18, 17, 17);
@@ -319,6 +333,8 @@ abstract class LibraryActivity extends Ui {
         46);
     space(c, 6);
     add(c, pill(str(R.string.report_a_bug), BLUE, faint(BLUE), this::reportBug), MATCH, 46);
+    space(c, 6);
+    add(c, pill(str(R.string.check_for_updates), MINT, WALL, updates::check), MATCH, 46);
     space(c, 15);
     LinearLayout trust = add(c, row(), MATCH, WRAP);
     trust.setGravity(Gravity.CENTER);
@@ -707,7 +723,7 @@ abstract class LibraryActivity extends Ui {
     }
     if (!inside) {
       updatePrompt =
-          inset(add(body, pill("", MINT, GREEN, updates::check), MATCH, 44), 14, 0, 14, 7);
+          inset(add(body, pill("", MINT, GREEN, updates::offer), MATCH, 44), 14, 0, 14, 7);
       showUpdate();
     }
     LinearLayout tools = inset(add(body, row(), MATCH, 46), 14, 3, 14, 7);
@@ -1428,11 +1444,7 @@ abstract class LibraryActivity extends Ui {
   }
 
   String installedVersion() {
-    try {
-      return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-    } catch (PackageManager.NameNotFoundException e) {
-      return "";
-    }
+    return app.releases.installed.versionName;
   }
 
   void pref(String key, Object value) {
@@ -1473,15 +1485,17 @@ abstract class LibraryActivity extends Ui {
         BLUE,
         str(R.string.android_settings),
         str(R.string.sounds_and_pop_up_banners),
-        () -> {
-          try {
-            startActivity(
-                new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
-          } catch (Exception e) {
-            hint(str(R.string.open_android_notification_settings));
-          }
-        });
+        this::notificationSettings);
+  }
+
+  void notificationSettings() {
+    try {
+      startActivity(
+          new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+              .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+    } catch (Exception e) {
+      hint(str(R.string.open_android_notification_settings));
+    }
   }
 
   void limits() {
@@ -1522,10 +1536,10 @@ abstract class LibraryActivity extends Ui {
 
   void showUpdate() {
     if (updatePrompt == null) return;
-    boolean available = updates.newer(release);
-    updatePrompt.setVisibility(available ? View.VISIBLE : View.GONE);
-    if (available)
-      updatePrompt.setText(str(R.string.update_prefix) + release.optString("version") + "  →");
+    JSONObject v = updates.best();
+    updatePrompt.setVisibility(v != null ? View.VISIBLE : View.GONE);
+    if (v != null)
+      updatePrompt.setText(str(R.string.update_prefix) + v.optString("version") + "  →");
   }
 
   @Override

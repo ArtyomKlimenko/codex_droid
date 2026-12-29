@@ -151,6 +151,7 @@
     <string name="android_settings">"Настройки Android"</string>
     <string name="sounds_and_pop_up_banners">"Звук и всплывающие баннеры"</string>
     <string name="open_android_notification_settings">"Откройте настройки уведомлений Android"</string>
+    <string name="notification_settings">"Настройки уведомлений"</string>
     <string name="checking_subscription">"Проверяю подписку…"</string>
     <string name="update_prefix">"Обновить Codex Droid до "</string>
     <string name="open_a_chat_and_use">"Откройте чат и выберите файл через скрепку."</string>
@@ -296,7 +297,15 @@
     <string name="updates">"Обновления"</string>
     <string name="checking_the_pc_for_updates">"Проверяю версию на ПК…"</string>
     <string name="version_current">"На ПК нет более новой сборки. Установлена версия "</string>
-    <string name="release_page">"Релизы на GitHub"</string>
+    <string name="automatic_updates">"Проверять GitHub автоматически"</string>
+    <string name="automatic_updates_hint">"Проверка примерно раз в 12 часов. Файл загрузится только после нажатия «Установить обновление»."</string>
+    <string name="checking_github">"Проверяю обновления на GitHub…"</string>
+    <string name="github_current">"Установлена последняя версия · %1$s"</string>
+    <string name="github_unavailable">"Не удалось проверить GitHub. Проверьте подключение к интернету и попробуйте ещё раз."</string>
+    <string name="github_download_failed">"Не удалось скачать обновление с GitHub. Установка не началась."</string>
+    <string name="check_pc">"Проверить обновление на ПК"</string>
+    <string name="update_pc">"ПК"</string>
+    <string name="demo_updates">"Выйдите из демо, чтобы проверить обновления."</string>
     <string name="install_update">"Установить обновление"</string>
     <string name="update_temporarily_unavailable">"Обновление временно недоступно."</string>
     <string name="update_help">"\nПосле проверки Android попросит подтвердить установку. Чаты и привязка сохранятся."</string>

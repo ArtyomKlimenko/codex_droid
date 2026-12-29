@@ -151,6 +151,7 @@
     <string name="android_settings">"Android settings"</string>
     <string name="sounds_and_pop_up_banners">"Sounds and pop-up banners"</string>
     <string name="open_android_notification_settings">"Open Android notification settings"</string>
+    <string name="notification_settings">"Notification settings"</string>
     <string name="checking_subscription">"Checking subscription…"</string>
     <string name="update_prefix">"Update Codex Droid to "</string>
     <string name="open_a_chat_and_use">"Open a chat and use the + button to attach a file."</string>
@@ -296,7 +297,15 @@
     <string name="updates">"Updates"</string>
     <string name="checking_the_pc_for_updates">"Checking the PC for updates…"</string>
     <string name="version_current">"No newer APK on this PC. Installed version · "</string>
-    <string name="release_page">"Releases on GitHub"</string>
+    <string name="automatic_updates">"Check GitHub automatically"</string>
+    <string name="automatic_updates_hint">"Checks about every 12 hours. The file downloads only after you tap Install update."</string>
+    <string name="checking_github">"Checking GitHub for updates…"</string>
+    <string name="github_current">"You have the latest version · %1$s"</string>
+    <string name="github_unavailable">"Unable to check GitHub. Check your internet connection and try again."</string>
+    <string name="github_download_failed">"Could not download the update from GitHub. Installation did not start."</string>
+    <string name="check_pc">"Check for an update on the PC"</string>
+    <string name="update_pc">"PC"</string>
+    <string name="demo_updates">"Exit the offline demo to check for updates."</string>
     <string name="install_update">"Install update"</string>
     <string name="update_temporarily_unavailable">"Update temporarily unavailable."</string>
     <string name="update_help">"\nAndroid will ask you to confirm installation. Your chats and pairing are preserved."</string>
