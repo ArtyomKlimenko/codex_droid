@@ -31,7 +31,8 @@ class Fake:
         self.delay = delay
         self.root = root
         self.folders = projects(root)
-        self.records, self.history = {}, {}
+        self.records = {}
+        self.history: dict[str, list[str | tuple[str, list[str], str]]] = {}
         titles = [
             "Прогноз погоды на неделю",
             "Клиент для домашнего компьютера",
@@ -177,7 +178,10 @@ class Fake:
             },
         )
         await asyncio.sleep(self.delay)
-        out = Path(re.search(r"in (/[^\n]+?/files)\.", context)[1])
+        target = re.search(r"in (/[^\n]+?/files)\.", context)
+        if target is None:
+            raise AssertionError("Missing outbox in the fixture context")
+        out = Path(target[1])
         (out / "Ответ.txt").write_text("Проверка файла\n" + answer + "\n")
         msg = ("Готово. " + answer).strip() + "\n[[DROID_FILE:Ответ.txt]]"
         self.history[tid].append("Codex · " + msg)

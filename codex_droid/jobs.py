@@ -133,7 +133,7 @@ class Jobs:
         self.tasks, self.answers, self.steers = {}, {}, {}
         self.live = {}
         self.pending = {}
-        self.recent = OrderedDict()
+        self.recent: OrderedDict[str, dict] = OrderedDict()
         self.epoch = secrets.token_hex(8)
         self.changed = asyncio.Event()
         self.sending = asyncio.Lock()

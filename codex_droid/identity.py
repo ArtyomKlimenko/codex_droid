@@ -29,6 +29,7 @@ def private_ip(value):
 
 
 def _leaf(key, host, expires=None):
+    address: x509.IPAddress | x509.DNSName
     try:
         address = x509.IPAddress(IPv4Address(host))
     except ValueError:

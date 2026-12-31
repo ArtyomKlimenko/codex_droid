@@ -183,8 +183,8 @@ async def run_bridge(route, workspace, listener, command):
             forward.cancel()
             await asyncio.gather(forward, return_exceptions=True)
         await runner.cleanup()
-        if forward and not forward.cancelled() and forward.exception():
-            raise forward.exception()
+        if forward and not forward.cancelled():
+            forward.result()  # Propagate a tunnel failure only after both listeners have closed.
 
 
 def main():

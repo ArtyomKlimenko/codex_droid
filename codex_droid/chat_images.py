@@ -87,7 +87,8 @@ class ChatImages:
         """Only explicit links in assistant replies and structured generated outputs."""
         if not generated and not re.search(r"\.(?:png|jpe?g|gif|webp)\b", text, re.I):
             return text, []
-        images, seen = [], set()
+        images: list[dict] = []
+        seen: set[str] = set()
         attempts = 0
 
         def add(target):

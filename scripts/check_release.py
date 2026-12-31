@@ -9,9 +9,10 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING
 from zipfile import ZipFile
 
-if __package__:
+if TYPE_CHECKING or __package__:
     from .update_manifest import describe
 else:
     from update_manifest import describe
@@ -86,7 +87,8 @@ def apk_identity(apk):
     require(len(hashes) == 1, "expected exactly one verified APK signer")
     info = subprocess.check_output([_sdk_program("aapt2"), "dump", "badging", apk], text=True)
     match = re.search(r"^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", info, re.M)
-    require(match, "APK package or version missing")
+    if match is None:
+        raise SystemExit("Release check failed · APK package or version missing")
     return match[1], int(match[2]), match[3], hashes[0].lower()
 
 
@@ -104,7 +106,9 @@ def check_archives(apk, wheel, channel, previous=None):
         require(json.loads(manifest.read_text()) == describe(Path(apk)), "update.json differs from APK")
     package = ast.parse((ROOT / "codex_droid/__init__.py").read_text())
     version = {
-        n.targets[0].id: ast.literal_eval(n.value) for n in package.body if isinstance(n, ast.Assign)
+        n.targets[0].id: ast.literal_eval(n.value)
+        for n in package.body
+        if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
     }
     current = apk_identity(apk)
     require(
