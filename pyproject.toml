@@ -38,3 +38,10 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I"]
+
+# The Stop hook verifies the exact upstream file hash before it runs.
+[tool.ruff.lint.per-file-ignores]
+".vibecode/gate.py" = ["I001"]
+
+[tool.ruff.format]
+exclude = [".vibecode/gate.py"]

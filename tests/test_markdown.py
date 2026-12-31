@@ -12,9 +12,5 @@ class MobileReplies(unittest.TestCase):
         parser = root / "android/src/io/github/codexdroid/Markdown.java"
         test = root / "tests/MarkdownTest.java"
         with tempfile.TemporaryDirectory() as classes:
-            subprocess.run(
-                ["javac", "-encoding", "UTF-8", "-d", classes, parser, test], check=True
-            )
-            subprocess.run(
-                ["java", "-ea", "-cp", classes, "io.github.codexdroid.MarkdownTest"], check=True
-            )
+            subprocess.run(["javac", "-encoding", "UTF-8", "-d", classes, parser, test], check=True)
+            subprocess.run(["java", "-ea", "-cp", classes, "io.github.codexdroid.MarkdownTest"], check=True)

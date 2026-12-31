@@ -447,7 +447,9 @@ async def _pages(rpc: _Rpc, method: str, params: dict) -> AsyncIterator[list[dic
             yield rows
             return
         if not isinstance(cursor, str) or cursor in seen:
-            raise RpcError(tr("Не удалось дочитать список Codex.", "Could not finish reading the Codex list."))
+            raise RpcError(
+                tr("Не удалось дочитать список Codex.", "Could not finish reading the Codex list.")
+            )
         seen.add(cursor)
         yield rows
 
