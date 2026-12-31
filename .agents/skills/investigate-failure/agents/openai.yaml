@@ -1,0 +1,4 @@
+interface:
+  display_name: "Investigate a failure"
+  short_description: "Locate the first confirmed divergence"
+  default_prompt: "Use $investigate-failure. Reconstruct the failure without restarting services or replaying writes."

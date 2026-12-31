@@ -1,0 +1,4 @@
+interface:
+  display_name: "Verify a release"
+  short_description: "Connect a revision to a running component"
+  default_prompt: "Use $release-evidence. Check the released version and user-visible result without deploying."

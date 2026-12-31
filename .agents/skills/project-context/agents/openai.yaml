@@ -1,0 +1,4 @@
+interface:
+  display_name: "Map the project"
+  short_description: "Trace a user action to code and tests"
+  default_prompt: "Use $project-context. Map the request to its entry point, decision and smallest useful check."

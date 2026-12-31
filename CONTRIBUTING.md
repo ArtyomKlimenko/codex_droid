@@ -2,6 +2,14 @@
 
 Small changes that improve older devices are especially useful. Open an issue for a bug or a focused pull request with a short explanation, the Android version, how you tested and, where useful, a screenshot of the **offline demo**. Never share real conversations or pairing screens with active codes.
 
+## Local checks for coding agents
+
+The [reviewed VibeCode Helper revision](https://github.com/ArtyomKlimenko/vibecode_helper/tree/8a2c2795bec79ed1fbf43c0462293da7a0daab09) supplies the marked rules in `AGENTS.md`, six workflows in `.agents/skills` and a project Stop hook. No experimental modules or reviewer role are enabled.
+
+Run `python3 -IB .vibecode/gate.py` from the repository root with Python 3.11+ and JDK 17 or 21. It checks both locales, Markdown, mobile state and release metadata offline. Missing tests, skips and timeouts fail the check. Run the full bridge tests and builds below separately.
+
+Review `.codex/hooks.json`, `.vibecode/checks.json` and their commands before enabling the hook in Codex `/hooks`. To verify the installation, run `python3 /path/to/vibecode_helper/vibe.py doctor .`. To change the checks, edit a copy of the policy outside the repository and preview `vibe.py install . --checks PATH` before repeating with `--apply`. Keep the manifest, hook and managed files together.
+
 ## Desktop bridge
 
 Use a Linux workstation with Python 3.11 or newer. From a fresh checkout run the following.

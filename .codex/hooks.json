@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "command": "root=$(git rev-parse --show-toplevel) && cd \"$root\" && python3 -IB -c 'from hashlib import sha256;from pathlib import Path;import sys;sys.exit(sha256(Path('\"'\"'.vibecode/gate.py'\"'\"').read_bytes()).hexdigest() != '\"'\"'3a95e4bac1b0c0b5f682c17e624818413c0f64b191bb55952ffedcaa1a26a189'\"'\"')' && python3 -IB .vibecode/gate.py --hook 2520a7f6b64194dda1bb6954cdb19f8d95f6724a8e7831d3d605a146a85458ba || { echo 'VibeCode Helper could not verify the installed gate. Run doctor.' >&2; exit 2; }",
+            "statusMessage": "VibeCode Helper · checking project requirements",
+            "timeout": 540,
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  }
+}

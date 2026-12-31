@@ -1,0 +1,4 @@
+interface:
+  display_name: "Verify a change"
+  short_description: "Test the observable effect and failure path"
+  default_prompt: "Use $verify-change. Verify the effect of this change and flag missing coverage."

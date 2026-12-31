@@ -1,0 +1,4 @@
+interface:
+  display_name: "Review behavior"
+  short_description: "Find reproducible deviations from the request"
+  default_prompt: "Use $contract-review. Review the proposed change against the request in read-only mode."

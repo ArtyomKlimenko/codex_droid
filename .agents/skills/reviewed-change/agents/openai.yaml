@@ -1,0 +1,4 @@
+interface:
+  display_name: "Change with review"
+  short_description: "Implement, review and retest a bounded change"
+  default_prompt: "Use $reviewed-change. Implement the request and arrange the authorized independent review."

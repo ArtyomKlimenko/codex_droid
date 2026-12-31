@@ -1,0 +1,19 @@
+{
+  "checks": [
+    {
+      "argv": [
+        "python3",
+        "-m",
+        "unittest",
+        "tests.test_locales",
+        "tests.test_markdown",
+        "tests.test_mobile",
+        "tests.test_releases"
+      ],
+      "evidence": "unittest",
+      "minimum": 6,
+      "name": "mobile-and-release-contracts",
+      "timeout": 60
+    }
+  ]
+}

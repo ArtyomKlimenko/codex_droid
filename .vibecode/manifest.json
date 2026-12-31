@@ -1,0 +1,35 @@
+{
+  "files": {
+    ".agents/skills/contract-review/SKILL.md": "801bc26d121e84422534a2b402cae5c8d8382dc970627335072f46a88675566c",
+    ".agents/skills/contract-review/agents/openai.yaml": "ffad1188b71ad291d7e84abddf066a310571e88169a87149db146995be2b5311",
+    ".agents/skills/investigate-failure/SKILL.md": "e6292e49e4a5eb2a9702cdfedb0edbf58b43a0e53fd6abb3cc2efa93c4c21d50",
+    ".agents/skills/investigate-failure/agents/openai.yaml": "8a47418975b7b3ac025ab49038c468f6b254d090a539e3695bfecd7d76d5e735",
+    ".agents/skills/project-context/SKILL.md": "fa8308340fd352f084fd9464f852d066384357c7fee5b58c51112c44ffe0789f",
+    ".agents/skills/project-context/agents/openai.yaml": "abea23dab3f9db15ca1d9440344d609a5b5b49edce1e6a5320b871b0bf908a67",
+    ".agents/skills/release-evidence/SKILL.md": "067136ca0110bf1746059da45c0386cc518472bc2dfa32c74e056beab9317616",
+    ".agents/skills/release-evidence/agents/openai.yaml": "47dc3f602fa2c7f4d8290fd699b0c2cd23441c4525b0aacba056008288c13067",
+    ".agents/skills/reviewed-change/SKILL.md": "8fa947de4a47851ce1c1c831b0da4812b7dd8cec837b919dc8753fbf5243d783",
+    ".agents/skills/reviewed-change/agents/openai.yaml": "04bb52ac606e5b6ed7e229657cfed3a0f262f5948d25d1b8f24f4a3ecf117bb2",
+    ".agents/skills/verify-change/SKILL.md": "306d3f6ab6e5b4278c7ae0bd27e1a09e3f4db0c313ebed9e5c2c60679de17a05",
+    ".agents/skills/verify-change/agents/openai.yaml": "acfc959679b2f1990db409e6a7fb7d7bf78c3ce3caec7cb3482b9ca57feb3026",
+    ".vibecode/checks.json": "2520a7f6b64194dda1bb6954cdb19f8d95f6724a8e7831d3d605a146a85458ba",
+    ".vibecode/gate.py": "3a95e4bac1b0c0b5f682c17e624818413c0f64b191bb55952ffedcaa1a26a189"
+  },
+  "format": 1,
+  "hook": "d9388d038ccd1ddc6119377243309da392bba6f81dc2572e6bcb3c3ad288bc52",
+  "modules": [
+    "hook",
+    "rules",
+    "skills"
+  ],
+  "rules": "d9cc4ed0fc82d149630da25e4357fe0eeaa3c3b4e36deedd453e39c5eac3c5fb",
+  "skills": [
+    "contract-review",
+    "investigate-failure",
+    "project-context",
+    "release-evidence",
+    "reviewed-change",
+    "verify-change"
+  ],
+  "version": "0.1.0"
+}
