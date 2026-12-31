@@ -1,9 +1,67 @@
 """Exercise mobile-only routes without real prompts or a private chat."""
 
+import asyncio
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
-from codex_droid.codex_adapter import _Rpc
+from codex_droid.codex_adapter import (
+    CheckQueue,
+    RpcError,
+    _catalog,
+    _list_projects,
+    _queue_position,
+    _Rpc,
+    _visible_turn_items,
+)
+
+
+class Pagination(unittest.IsolatedAsyncioTestCase):
+    async def test_history_stops_on_a_cursor_cycle(self):
+        rpc = AsyncMock()
+        rpc.call.side_effect = [
+            dict(data=[{"item": {"type": "userMessage"}}], nextCursor=token)
+            for token in ("page2", "page3", "page2")
+        ]
+        with self.assertRaises(RpcError):
+            await _visible_turn_items(rpc, "chat", "turn")
+        self.assertEqual(rpc.call.await_count, 3)
+
+    async def test_invalid_page_is_not_an_empty_catalog_or_queue(self):
+        for page in [None, {}, {"data": {}}, dict(data=[], nextCursor=42)]:
+            with self.subTest(page=page):
+                rpc = AsyncMock()
+                rpc.call.side_effect = [page] * 3
+                self.assertEqual(await _list_projects(rpc), [])
+                with self.assertRaises(RpcError):
+                    _ = [entry async for entry in _catalog(rpc, "fixture")]
+                with self.assertRaises(CheckQueue):
+                    await _queue_position(rpc, "chat", "job")
+                self.assertEqual(rpc.call.await_count, 3)
+
+    async def test_empty_intermediate_page_and_queue_position(self):
+        rpc = AsyncMock()
+        rpc.call.side_effect = [
+            dict(data=[dict(id="other")], nextCursor="next"),
+            dict(data=[], nextCursor="last"),
+            dict(data=[dict(id="wanted")]),
+        ]
+        self.assertEqual(await _queue_position(rpc, "chat", "wanted"), 1)
+        self.assertEqual(
+            [call.args[1]["cursor"] for call in rpc.call.await_args_list], [None, "next", "last"]
+        )
+
+    async def test_rpc_deadline_includes_sending(self):
+        rpc = _Rpc(websocket=AsyncMock())
+
+        async def stalled(_):
+            await asyncio.Event().wait()
+
+        rpc.send = AsyncMock(side_effect=stalled)
+        deadline = asyncio.timeout(0.01)
+        with patch("codex_droid.codex_adapter.asyncio.timeout", return_value=deadline):
+            with self.assertRaises(TimeoutError):
+                await asyncio.wait_for(rpc.call("thread/list", {}), 1)
+        self.assertTrue(deadline.expired())
 
 
 class HumanApproval(unittest.IsolatedAsyncioTestCase):

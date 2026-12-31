@@ -10,6 +10,7 @@ import shutil
 import time
 import uuid
 from collections import deque
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from pathlib import Path
@@ -41,7 +42,7 @@ class _Rpc:
         self.websocket = websocket
         self.shared = websocket is not None
         self.serial = 0
-        self.pending = deque()
+        self.pending: deque[dict] = deque()
         self.own_turn = None
         self.on_event = None
         self.queue_thread = None
@@ -152,8 +153,8 @@ class _Rpc:
     async def call(self, method, params, *, buffer_events=False):
         self.serial += 1
         request_id = self.serial
-        await self.send({"id": request_id, "method": method, "params": params})
         async with asyncio.timeout(90):
+            await self.send({"id": request_id, "method": method, "params": params})
             while True:
                 value = await self.read()
                 if "method" not in value and value.get("id") == request_id:
@@ -253,14 +254,15 @@ async def _connection(cwd):
         await rpc.initialize()
         yield rpc
     finally:
+        assert process.stdin is not None and process.stdout is not None
         process.stdin.close()
 
         # Drain residual notifications even during cancellation so the pipe cannot block exit.
-        async def drain():
-            while await process.stdout.read(65536):
+        async def drain(stream: asyncio.StreamReader) -> None:
+            while await stream.read(65536):
                 pass
 
-        reader = asyncio.create_task(drain())
+        reader = asyncio.create_task(drain(process.stdout))
         try:
             await asyncio.wait_for(process.wait(), 3)
         except TimeoutError:
@@ -413,11 +415,12 @@ async def _legacy_history_turns(rpc, chat_id, cursor, *, include_images=False):
     end = len(turns)
     if cursor:
         anchor = cursor.removeprefix(_LEGACY_CURSOR)
-        end = next((n for n, turn in enumerate(turns) if turn["id"] == anchor), None)
-        if end is None:
+        position = next((n for n, turn in enumerate(turns) if turn["id"] == anchor), None)
+        if position is None:
             raise RpcError(
                 tr("История изменилась. Откройте историю заново.", "History changed. Reopen this chat.")
             )
+        end = position
     start = max(0, end - _HISTORY_TURNS)
     entries = [
         _history_turn(turn, turn["items"], include_images=include_images) for turn in turns[start:end]
@@ -430,24 +433,37 @@ def _paging_unavailable(exc):
     return any(s in message for s in ("not supported", "method not found", "unknown method"))
 
 
+async def _pages(rpc: _Rpc, method: str, params: dict) -> AsyncIterator[list[dict]]:
+    """Never interpret an interrupted listing as an empty or complete one."""
+    seen: set[str] = set()
+    cursor = None
+    while True:
+        page = await rpc.call(method, {**params, "cursor": cursor})
+        rows = page.get("data") if isinstance(page, dict) else None
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise RpcError(tr("Некорректный список от Codex.", "Invalid list from Codex."))
+        cursor = page.get("nextCursor")
+        if cursor is None or cursor == "":
+            yield rows
+            return
+        if not isinstance(cursor, str) or cursor in seen:
+            raise RpcError(tr("Не удалось дочитать список Codex.", "Could not finish reading the Codex list."))
+        seen.add(cursor)
+        yield rows
+
+
 async def _visible_turn_items(rpc, chat_id, turn_id):
     # Summary omits user messages added during a turn. Load full items in bounded batches so
     # command transcripts from a long turn cannot fill a single RPC frame.
-    visible = []
-    cursor = None
-    while True:
-        response = await rpc.call(
-            "thread/items/list",
-            {"threadId": chat_id, "turnId": turn_id, "sortDirection": "asc", "limit": 32, "cursor": cursor},
-        )
+    visible: list[dict] = []
+    params = {"threadId": chat_id, "turnId": turn_id, "sortDirection": "asc", "limit": 32}
+    async for rows in _pages(rpc, "thread/items/list", params):
         visible.extend(
             entry["item"]
-            for entry in response["data"]
+            for entry in rows
             if entry["item"]["type"] in ("agentMessage", "userMessage", "plan", "imageGeneration")
         )
-        cursor = response.get("nextCursor")
-        if not cursor:
-            return visible
+    return visible
 
 
 def _answer(items):
@@ -481,17 +497,17 @@ def _writer_held(chat_id):
 
 
 async def _queue_position(rpc, chat_id, queue_id):
-    cursor = None
     offset = 0
-    while True:
-        page = await rpc.call("thread/queue/list", {"threadId": chat_id, "limit": 100, "cursor": cursor})
-        for i, entry in enumerate(page["data"]):
-            if entry["id"] == queue_id:
-                return offset + i
-        offset += len(page["data"])
-        cursor = page.get("nextCursor")
-        if not cursor:
-            return None
+    try:
+        async for rows in _pages(rpc, "thread/queue/list", {"threadId": chat_id, "limit": 100}):
+            for i, entry in enumerate(rows):
+                if entry["id"] == queue_id:
+                    return offset + i
+            offset += len(rows)
+    except (RpcError, TimeoutError, KeyError) as exc:
+        # Submission already happened. An incomplete read cannot establish its absence.
+        raise CheckQueue("Check the queue on the PC before resending.") from exc
+    return None
 
 
 async def _resume(rpc, chat_id):
@@ -545,14 +561,12 @@ async def _configured_model(rpc, workdir, chat_id=None, isolated=False):
 
 
 async def _catalog(rpc, provider, *, include_hidden=False):
-    cursor = None
     seen = set()
-    while True:
-        params = {"includeHidden": include_hidden, "limit": 100, "cursor": cursor}
-        if provider:
-            params["modelProvider"] = provider
-        page = await rpc.call("model/list", params)
-        for item in page["data"]:
+    params = {"includeHidden": include_hidden, "limit": 100}
+    if provider:
+        params["modelProvider"] = provider
+    async for rows in _pages(rpc, "model/list", params):
+        for item in rows:
             model = item.get("model")
             if not model or model in seen or (item.get("hidden") and not include_hidden):
                 continue
@@ -560,9 +574,6 @@ async def _catalog(rpc, provider, *, include_hidden=False):
                 continue
             seen.add(model)
             yield item
-        cursor = page.get("nextCursor")
-        if not cursor:
-            break
 
 
 def _model_entry(item):
@@ -654,21 +665,12 @@ def _format_window(window, fallback_name):
 
 async def _list_projects(rpc):
     """Include empty projects. Older servers may expose only thread/list."""
-    projects, seen = [], set()
-    cursor = None
+    projects: list[dict] = []
     with suppress(RpcError, TimeoutError):
         async with asyncio.timeout(4):
-            while True:
-                page = await rpc.call("project/list", {"limit": 100, "cursor": cursor})
-                if not isinstance(page, dict) or not isinstance(page.get("data"), list):
-                    break
-                projects.extend(page["data"])
-                cursor = page.get("nextCursor")
-                if not cursor:
-                    return projects
-                if not isinstance(cursor, str) or cursor in seen:
-                    break
-                seen.add(cursor)
+            async for rows in _pages(rpc, "project/list", {"limit": 100}):
+                projects.extend(rows)
+            return projects
     # A partial catalog would hide folders from later pages. Fall back to the
     # Desktop snapshot if the request times out, fails or repeats a cursor.
     return []
@@ -782,20 +784,15 @@ class CodexAdapter:
         """Read both catalogs over one connection, including projects with no threads."""
         chats = []
         async with _connection(self.cwd) as rpc:
-            cursor = None
-            while True:
-                page = await rpc.call(
-                    "thread/list",
-                    {
-                        "limit": 100,
-                        "cursor": cursor,
-                        "sortKey": "updated_at",
-                        "useStateDbOnly": True,
-                        "modelProviders": [],
-                        "sourceKinds": ["cli", "vscode", "exec", "appServer"],
-                    },
-                )
-                for t in page["data"]:
+            params = {
+                "limit": 100,
+                "sortKey": "updated_at",
+                "useStateDbOnly": True,
+                "modelProviders": [],
+                "sourceKinds": ["cli", "vscode", "exec", "appServer"],
+            }
+            async for rows in _pages(rpc, "thread/list", params):
+                for t in rows:
                     title = t.get("name") or t.get("preview") or tr("Чат Codex", "Codex chat")
                     chats.append(
                         {
@@ -812,9 +809,6 @@ class CodexAdapter:
                             effort=t.get("reasoningEffort") or "",
                             active=(t.get("status") or {}).get("type") == "active",
                         )
-                cursor = page.get("nextCursor")
-                if not cursor:
-                    break
             if details:
                 # Another desktop process can own a live thread which is "notLoaded" here.
                 # Only query held locks and fetch no message bodies. Idle windows also hold locks.
@@ -835,7 +829,7 @@ class CodexAdapter:
                         and turn.get("completedAt") is None
                         and turn.get("status") not in ("completed", "failed")
                     )
-                    if chat["active"]:
+                    if chat["active"] and turn is not None:
                         chat["started"] = turn.get("startedAt") or 0
             return chats, await _list_projects(rpc) if details else []
 
@@ -945,7 +939,7 @@ class CodexAdapter:
                 if model is not None:
                     model, effort = await _turn_overrides(rpc, model, effort, response.get("modelProvider"))
             else:
-                options = {"cwd": str(workdir)}
+                options: dict = {"cwd": str(workdir)}
                 if full_access:
                     options["sandbox"] = "danger-full-access"
                 if project_id:
@@ -1063,7 +1057,7 @@ class CodexAdapter:
                             steering.pop(key, None)
 
                     await observer("turn", steer)
-                final = []
+                final: list[dict] = []
                 while True:
                     event = await rpc.event()
                     if "method" not in event and event.get("id") in steering:

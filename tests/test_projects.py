@@ -151,6 +151,29 @@ class ProjectDiscovery(unittest.IsolatedAsyncioTestCase):
             page = await Library(self.root, workspace=self.start).home()
             self.assertEqual([(f["title"], f["count"]) for f in page["folders"]], [("Legacy", 1)])
 
+    async def test_interrupted_thread_catalog_preserves_last_good_snapshot(self):
+        lib = Library(self.root, workspace=self.start)
+        calls = []
+
+        async def call(method, params):
+            if method == "project/list":
+                return dict(data=[])
+            calls.append(params["cursor"])
+            if len(calls) == 1:
+                return dict(data=[dict(id="moved", cwd=str(self.repo))])
+            if len(calls) > 3:
+                self.fail("Repeated a cursor")
+            return dict(data=[dict(id="partial", cwd=str(self.start))], nextCursor="same")
+
+        with mock_connection(call):
+            before = await lib.home()
+            lib.invalidate("moved")
+            with self.assertRaises(RpcError):
+                await lib.home()
+            self.assertEqual(calls, [None, None, "same"])
+            self.assertEqual(list(lib.chats), ["moved"])
+            self.assertEqual(before["chats"][0]["folder"], next(iter(lib.folders)))
+
     def test_partial_sidebar_values_do_not_hide_valid_threads(self):
         self.sidebar(
             {
