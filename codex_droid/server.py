@@ -43,6 +43,7 @@ from .wire import (
 )
 
 APK = STATE / "update.apk"
+SWEEP_INTERVAL = 30
 
 
 def release_info(apk, channel="release"):
@@ -133,7 +134,7 @@ class Service:
         self.previews = asyncio.Semaphore(2)
         self.io = asyncio.Semaphore(3)
         self.readers = asyncio.Semaphore(4)
-        self.last_pruned = 0
+        self.last_pruned = 0.0
         self.apk = test_apk or APK
         self.channel = "test" if test_apk else "release"
         self._release_key = self._release = None
@@ -144,7 +145,7 @@ class Service:
         with self._release_lock:
             stat = os.fstat(file.fileno())
             key = (stat.st_dev, stat.st_ino, stat.st_ctime_ns, stat.st_mtime_ns, stat.st_size, self.channel)
-            if self._release_key != key:
+            if self._release is None or self._release_key != key:
                 self._release = release_info(file, self.channel)
                 self._release_key = key
             return self._release.copy()
@@ -281,7 +282,7 @@ class Service:
         else:
             async with self.readers, asyncio.timeout(50):
                 if op == "home":
-                    activity = {}
+                    activity: dict[str, int] = {}
                     for job in self.jobs.recent.values():
                         chat = job.get("chat")
                         if chat:
@@ -324,11 +325,13 @@ class Service:
     async def part(self, req):
         if req.content_length is None or not 0 < req.content_length <= negotiated(req):
             raise Problem(tr("Неверная длина части файла.", "Invalid chunk length."))
+        try:
+            start = int(req.headers.get(OFFSET, "-1"))
+        except ValueError:
+            raise Problem(tr("Некорректная позиция в файле.", "Invalid file offset.")) from None
         async with asyncio.timeout(25):
             body = await req.read()
-        return response(
-            self.transfers.write(req[DEVICE], req.headers.get(ID), int(req.headers.get(OFFSET, -1)), body)
-        )
+        return response(self.transfers.write(req[DEVICE], req.headers.get(ID), start, body))
 
     async def accept_file(self, req, tmp, name, voice):
         if not self.pairing.valid(req[DEVICE]):
@@ -430,14 +433,37 @@ class Service:
                 }
             )
             await res.prepare(req)
-            while block := await asyncio.to_thread(file.read, 65536):
-                await res.write(block)
-            await res.write_eof()
+            try:
+                while block := await asyncio.to_thread(file.read, 65536):
+                    await res.write(block)
+                await res.write_eof()
+            except ConnectionError:
+                # Headers are on the wire already. A second JSON response cannot be sent.
+                res.force_close()
+                logging.debug("Client disconnected during download")
             return res
 
+    async def _sweep_transfers(self, app):
+        """Bound temporary data even when the phone never reconnects."""
+
+        async def sweep():
+            while True:
+                await asyncio.sleep(SWEEP_INTERVAL)
+                self.transfers.expire()
+
+        task = asyncio.create_task(sweep())
+        try:
+            yield
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
     async def close(self, app):
-        await self.jobs.close()
-        self.transfers.expire(close=True)
+        try:
+            await self.jobs.close()
+        finally:
+            self.transfers.expire(close=True)
 
     def app(self):
         app = web.Application(
@@ -450,5 +476,6 @@ class Service:
         for key in ("download", "apk"):
             app.router.add_post("/v1/" + key, self.download)
         app.router.add_post("/v1/{op}", self.command)
+        app.cleanup_ctx.append(self._sweep_transfers)
         app.on_cleanup.append(self.close)
         return app

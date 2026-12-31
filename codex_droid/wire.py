@@ -6,7 +6,9 @@ import asyncio
 import gzip
 import hashlib
 import hmac
+import logging
 import os
+import re
 import secrets
 import stat
 import time
@@ -72,7 +74,7 @@ def checksum(path):
 class Transfers:
     """Short lived parts, scoped to one device. Never accept a client filesystem path."""
 
-    def __init__(self, root):
+    def __init__(self, root: Path) -> None:
         self.root = root / "transfers"
         self.root.mkdir(mode=0o700, exist_ok=True)
         if not stat.S_ISDIR(self.root.lstat().st_mode):
@@ -87,16 +89,21 @@ class Transfers:
             except FileNotFoundError:
                 pass
         self.writes: dict[str, Upload] = {}
-        self.reads = OrderedDict()
+        self.reads: OrderedDict[str, tuple[str, float, bytes, int]] = OrderedDict()
 
-    def expire(self, close=False):
+    def expire(self, close: bool = False) -> None:
         now = time.monotonic()
         for key, entry in tuple(self.writes.items()):
-            if close or entry.expires < now:
+            if close or entry.expires <= now:
+                try:
+                    entry.path.unlink(missing_ok=True)
+                except OSError as exc:
+                    # Keep expired entries inaccessible and retry at the next sweep or startup.
+                    logging.warning("Could not remove partial transfer (%s)", type(exc).__name__)
+                    continue
                 self.writes.pop(key)
-                entry.path.unlink(missing_ok=True)
         for key, (_, expires, _, _) in tuple(self.reads.items()):
-            if close or expires < now:
+            if close or expires <= now:
                 self.reads.pop(key)
 
     def start(self, device, kind, block=BLOCK):
@@ -133,8 +140,8 @@ class Transfers:
 
     def abort(self, device, key):
         entry = self.entry(key, device)
-        self.writes.pop(key)
         entry.path.unlink(missing_ok=True)
+        self.writes.pop(key)
         return dict(ok=True)
 
     def write(self, device, key, start, body):
@@ -161,8 +168,7 @@ class Transfers:
             type(n) is not int
             or not (0 < n <= LIMITS[entry.kind])
             or not isinstance(sha, str)
-            or len(sha) != 64
-            or not sha.isascii()
+            or not re.fullmatch(r"[a-f0-9]{64}", sha)
         ):
             raise Problem(tr("Неверные сведения о файле.", "Invalid file metadata."))
         if entry.path.stat().st_size != n or any(
@@ -189,7 +195,11 @@ class Transfers:
         if not mobile(req) or not isinstance(response, web.Response) or response.status != 200:
             return response
         raw = response.body
-        if response.content_type != "application/json" or not raw or len(raw) < 1024:
+        if (
+            response.content_type != "application/json"
+            or not isinstance(raw, (bytes, bytearray))
+            or len(raw) < 1024
+        ):
             return response
         data = gzip.compress(raw, 3) if len(raw) < 80000 else await asyncio.to_thread(gzip.compress, raw, 3)
         block = negotiated(req)
@@ -205,7 +215,7 @@ class Transfers:
 
     def packet(self, device, args):
         info = self.reads.get(args.get("id"))
-        if not info or info[0] != digest(device) or info[1] < time.monotonic():
+        if not info or info[0] != digest(device) or info[1] <= time.monotonic():
             raise Problem(tr("Ответ устарел. Обновите экран.", "Reply expired. Refresh the screen."), 409)
         data, block = info[2], info[3]
         start = offset(args.get("offset"), len(data), block)

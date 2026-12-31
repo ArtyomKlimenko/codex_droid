@@ -3,12 +3,14 @@ import gzip
 import hashlib
 import io
 import json
+import logging
 import os
 import secrets
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -82,6 +84,31 @@ class MobileTransfers(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bytes(result), raw)
         self.assertEqual(saved.id, hashlib.sha256(("mobile0\0Файл.bin\0").encode() + raw).hexdigest()[:32])
         await self.post("download", dict(chat="mobile0", file=saved.id, offset=3), 400)
+
+    async def test_disconnected_download_closes_stream_without_a_second_response(self):
+        source = self.root / "source.bin"
+        source.write_bytes(b"content")
+        stream = source.open("rb")
+        self.addCleanup(stream.close)
+
+        @contextmanager
+        def attachment(tid, data):
+            with stream:
+                yield source.name, stream
+
+        req = Mock(path="/v1/download", headers={})
+        res = Mock(prepare=AsyncMock(), write=AsyncMock(side_effect=ConnectionResetError()))
+        with (
+            patch("codex_droid.server.json_body", return_value={"chat": "mobile0"}),
+            patch.object(self.s, "attachment", attachment),
+            patch("codex_droid.server.web.StreamResponse", return_value=res) as response,
+            self.assertNoLogs(level=logging.WARNING),
+        ):
+            self.assertIs(await self.s.download(req), res)
+        response.assert_called_once()
+        res.write.assert_awaited_once_with(b"content")
+        res.force_close.assert_called_once()
+        self.assertTrue(stream.closed)
 
     async def test_mobile_image_download_matches_android_name_and_content_digest(self):
         tid = "mobile0"
@@ -176,6 +203,58 @@ class MobileTransfers(unittest.IsolatedAsyncioTestCase):
         bad["sha256"] = "0" * 64
         await self.call("finish", bad, 409)
         self.assertFalse(list(self.s.transfers.root.iterdir()))
+
+    async def test_idle_service_expires_parts_and_packets_but_keeps_live_uploads(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("codex_droid.server.SWEEP_INTERVAL", 0.02):
+            service = make(Path(tmp))
+            transfers = service.transfers
+            async with TestClient(TestServer(service.app())):
+                stale = transfers.start(self.device, "upload")["id"]
+                active = transfers.start(self.device, "upload")["id"]
+                leftover = transfers.root / "other.part"
+                leftover.write_bytes(b"untouched")
+                transfers.writes[stale].expires = 0
+                transfers.reads["old"] = ("owner", 0, b"x", BLOCK)
+                async with asyncio.timeout(1):
+                    while stale in transfers.writes or transfers.reads:
+                        await asyncio.sleep(0.01)
+                self.assertFalse((transfers.root / (stale + ".part")).exists())
+                transfers.write(self.device, active, 0, b"still active")
+            self.assertFalse(transfers.writes)
+            self.assertEqual(list(transfers.root.iterdir()), [leftover])
+
+    async def test_one_unlink_failure_is_retried_and_does_not_block_cleanup(self):
+        transfers = self.s.transfers
+        first, second = [transfers.start(self.device, "json")["id"] for _ in range(2)]
+        for entry in transfers.writes.values():
+            entry.expires = 0
+        unlink = Path.unlink
+
+        def fail_one(path, **kwargs):
+            if path.stem == first:
+                raise PermissionError(str(path))
+            unlink(path, **kwargs)
+
+        with patch.object(Path, "unlink", fail_one), self.assertLogs(level=logging.WARNING) as logs:
+            transfers.expire()
+        self.assertIn("PermissionError", str(logs.output))
+        self.assertNotIn(first, str(logs.output))
+        self.assertNotIn(second, transfers.writes)
+        self.assertIn(first, transfers.writes)
+        transfers.expire()
+        self.assertFalse(transfers.writes)
+        self.assertFalse(list(transfers.root.iterdir()))
+
+    async def test_bad_metadata_can_be_corrected_without_reuploading(self):
+        raw = b"checked payload"
+        meta = await self.stage(raw)
+        bad_offset = "not-a-number"
+        _, body = await self.post("part", raw, 400, {ID: meta["id"], OFFSET: bad_offset})
+        self.assertNotIn(bad_offset.encode(), body)
+        for invalid in ("g" * 64, " " * 64, [], None):
+            await self.call("finish", dict(meta, sha256=invalid), 400)
+        result = await self.call("finish", meta)
+        self.assertEqual((self.s.jobs.inbox / result["id"]).read_bytes(), raw)
 
     async def test_large_json_both_directions(self):
         text = secrets.token_hex(32000)
