@@ -34,5 +34,9 @@ local.properties
 .env*
 *.password
 .codex/
+# Only the reviewed project Stop command belongs in Git.
+!/.codex/
+/.codex/*
+!/.codex/hooks.json
 .codex-droid/
 .cache/

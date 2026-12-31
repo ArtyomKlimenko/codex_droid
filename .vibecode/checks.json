@@ -5,6 +5,18 @@
         "python3",
         "-m",
         "unittest",
+        "tests.test_folder_matching"
+      ],
+      "evidence": "unittest",
+      "minimum": 4,
+      "name": "bridge-folder-matching",
+      "timeout": 20
+    },
+    {
+      "argv": [
+        "python3",
+        "-m",
+        "unittest",
         "tests.test_locales",
         "tests.test_markdown",
         "tests.test_mobile",

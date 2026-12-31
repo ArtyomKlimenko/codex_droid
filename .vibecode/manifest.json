@@ -12,11 +12,11 @@
     ".agents/skills/reviewed-change/agents/openai.yaml": "04bb52ac606e5b6ed7e229657cfed3a0f262f5948d25d1b8f24f4a3ecf117bb2",
     ".agents/skills/verify-change/SKILL.md": "306d3f6ab6e5b4278c7ae0bd27e1a09e3f4db0c313ebed9e5c2c60679de17a05",
     ".agents/skills/verify-change/agents/openai.yaml": "acfc959679b2f1990db409e6a7fb7d7bf78c3ce3caec7cb3482b9ca57feb3026",
-    ".vibecode/checks.json": "2520a7f6b64194dda1bb6954cdb19f8d95f6724a8e7831d3d605a146a85458ba",
+    ".vibecode/checks.json": "77572fa1dcecd3d71b8f130d9019a6609bb71e9a9bdb4ac5a89ed04392f89f1f",
     ".vibecode/gate.py": "3a95e4bac1b0c0b5f682c17e624818413c0f64b191bb55952ffedcaa1a26a189"
   },
   "format": 1,
-  "hook": "d9388d038ccd1ddc6119377243309da392bba6f81dc2572e6bcb3c3ad288bc52",
+  "hook": "e771669c9f1a39a8a55196aee97731cb83a7b0e85f004d0ce3940e7f83ec3c9f",
   "modules": [
     "hook",
     "rules",
