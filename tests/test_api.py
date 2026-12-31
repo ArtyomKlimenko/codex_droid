@@ -4,7 +4,9 @@ import hashlib
 import json
 import os
 import secrets
+import sqlite3
 import tempfile
+import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -134,6 +136,62 @@ class DroidApi(unittest.IsolatedAsyncioTestCase):
             "live",
         ):
             await self.post(op, status=401)
+
+    async def test_pairing_storage_runs_outside_the_event_loop(self):
+        on_loop = threading.get_ident()
+        calls = []
+
+        def watch(operation):
+            def invoke(*args):
+                calls.append((operation.__name__, threading.get_ident() == on_loop))
+                return operation(*args)
+
+            return invoke
+
+        pairing = self.s.pairing
+        with (
+            patch.object(pairing, "valid", watch(pairing.valid)),
+            patch.object(pairing, "enroll", watch(pairing.enroll)),
+            patch.object(pairing, "revoke", watch(pairing.revoke)),
+        ):
+            await self.post("sync")
+            await self.post("unpair")
+            await self.post("sync", status=401)
+            code = pairing.issue()
+            await self.post("pair", dict(code=code, secret=self.secret), anon=True)
+        self.assertEqual({name for name, _ in calls}, {"valid", "enroll", "revoke"})
+        self.assertFalse(any(same_thread for _, same_thread in calls))
+
+    async def test_busy_pairing_store_does_not_disconnect_the_device_or_dispatch(self):
+        key = secrets.token_hex(16)
+        data = dict(id=key, chat="mobile0", text="fixture")
+        with (
+            patch.object(self.s.pairing, "valid", side_effect=sqlite3.OperationalError("private path")),
+            self.assertLogs(level="WARNING") as logs,
+        ):
+            result = await self.post("start", data, 503)
+        self.assertNotIn("private path", str(logs.output) + str(result))
+        self.assertIsNone(self.s.jobs.find(key))
+        self.assertEqual(self.fake.count, 0)
+        await self.post("sync")
+
+    async def test_revocation_during_a_read_discards_the_response(self):
+        started = asyncio.Event()
+        complete = asyncio.Event()
+
+        async def hold():
+            started.set()
+            await complete.wait()
+            return {"text": "old result"}
+
+        with patch.object(self.fake, "usage", hold):
+            pending = asyncio.create_task(self.post("limits", status=401))
+            try:
+                await asyncio.wait_for(started.wait(), 2)
+                await self.post("unpair")
+            finally:
+                complete.set()
+            self.assertNotIn("old result", str(await pending))
 
     async def test_updates_follow_the_published_build_without_restart(self):
         self.s.apk = self.root / "latest.apk"

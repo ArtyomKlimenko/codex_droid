@@ -8,10 +8,12 @@ import json
 import logging
 import os
 import secrets
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import unquote
 from zipfile import BadZipFile, ZipFile
@@ -127,6 +129,7 @@ class Service:
     def __init__(self, root=STATE, library=None, *, test_apk=None):
         root.mkdir(parents=True, mode=0o700, exist_ok=True)
         self.pairing = Pairing(root)
+        self._pairing_lock = asyncio.Lock()
         self.lib = library or Library(root)
         self.jobs = Jobs(self.lib)
         self.transfers = Transfers(root)
@@ -156,6 +159,22 @@ class Service:
         with self.apk.open("rb") as file:
             return self._apk_info(file)
 
+    async def _device_db(self, operation: Callable[..., bool], *args: object) -> bool:
+        # Each operation opens its own SQLite connection. Keep the existing serial order
+        # without freezing turns, sockets or timers while another process holds the DB.
+        async with self._pairing_lock:
+            try:
+                return await asyncio.to_thread(operation, *args)
+            except sqlite3.OperationalError as exc:
+                logging.warning("Pairing storage unavailable (%s)", type(exc).__name__)
+                raise Problem(
+                    tr(
+                        "ПК не смог проверить подключение. Повторите позже.",
+                        "Could not check the device on the PC. Try again later.",
+                    ),
+                    503,
+                ) from None
+
     @web.middleware
     async def guard(self, request, handler):
         language.set(
@@ -168,7 +187,9 @@ class Service:
                 raise Problem(tr("Некорректный запрос.", "Invalid request."), 415)
             if request.path != "/v1/pair":
                 auth = request.headers.get("Authorization", "")
-                if not auth.startswith("Bearer ") or not self.pairing.valid(auth[7:]):
+                if not auth.startswith("Bearer ") or not await self._device_db(
+                    self.pairing.valid, auth[7:]
+                ):
                     raise Problem(
                         tr("Создайте новый код на компьютере.", "Create a new code on the computer."), 401
                     )
@@ -221,7 +242,7 @@ class Service:
     async def pair(self, req):
         # This is the only endpoint open before authentication. It carries two short strings.
         data = await json_body(req, limit=1024)
-        if not self.pairing.enroll(data.get("code"), data.get("secret")):
+        if not await self._device_db(self.pairing.enroll, data.get("code"), data.get("secret")):
             raise Problem(
                 tr(
                     "Код не подошёл или истёк. На компьютере выполните codex-droid pair.",
@@ -272,7 +293,7 @@ class Service:
             if not result:
                 raise Problem(tr("Задача больше не найдена.", "Task not found."), 404)
         elif op == "unpair":
-            self.pairing.revoke(req[DEVICE])
+            await self._device_db(self.pairing.revoke, req[DEVICE])
             return response({"ok": True})
         elif op == "version":
             result = await asyncio.to_thread(self.version)
@@ -316,7 +337,7 @@ class Service:
                     result = await asyncio.to_thread(self.lib.document_index, tid)
                 else:
                     raise Problem(tr("Неизвестное действие.", "Unknown action."), 404)
-        if not self.pairing.valid(req[DEVICE]):
+        if not await self._device_db(self.pairing.valid, req[DEVICE]):
             raise Problem(tr("Доступ к устройству отключён.", "Access revoked."), 401)
         if op in ("home", "thread", "files", "preview"):
             return await asyncio.to_thread(response, result)
@@ -334,7 +355,7 @@ class Service:
         return response(self.transfers.write(req[DEVICE], req.headers.get(ID), start, body))
 
     async def accept_file(self, req, tmp, name, voice):
-        if not self.pairing.valid(req[DEVICE]):
+        if not await self._device_db(self.pairing.valid, req[DEVICE]):
             raise Problem(tr("Доступ отключён.", "Disconnected."), 401)
         if voice:
             async with self.speech, asyncio.timeout(155):

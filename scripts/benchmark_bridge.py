@@ -7,10 +7,12 @@ import io
 import json
 import os
 import secrets
+import sqlite3
 import statistics
 import tempfile
 import time
 import tracemalloc
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -79,6 +81,41 @@ async def exercise_jobs(post, jobs):
             jobs.stop(key)
         await asyncio.gather(*list(jobs.tasks.values()), return_exceptions=True)
         jobs.save = original
+
+
+async def pairing_contention(post, database):
+    """Compare request latency with event-loop lag during a synthetic SQLite lock."""
+    loop = asyncio.get_running_loop()
+    reads, delays = [], []
+
+    def hold(ready):
+        with closing(sqlite3.connect(database)) as db:
+            db.execute("BEGIN EXCLUSIVE")
+            loop.call_soon_threadsafe(ready.set)
+            time.sleep(0.25)
+            db.rollback()
+
+    async def read():
+        async with post("sync", {}) as res:
+            if res.status != 200 or "jobs" not in await res.json():
+                raise RuntimeError("The bridge did not resume after the lock was released")
+
+    for _ in range(5):
+        ready = asyncio.Event()
+        async with asyncio.TaskGroup() as group:
+            group.create_task(asyncio.to_thread(hold, ready))
+            await asyncio.wait_for(ready.wait(), 2)
+            start = previous = loop.time()
+            task = group.create_task(read())
+            lag = 0.0
+            while not task.done():
+                await asyncio.sleep(0.01)
+                now = loop.time()
+                lag = max(lag, (now - previous) * 1000 - 10)
+                previous = now
+            reads.append((loop.time() - start) * 1000)
+            delays.append(lag)
+    print(json.dumps(dict(lock_ms=250, sync=summary(reads), max_loop_lag=summary(delays))))
 
 
 async def transfer(post, document, size, delay, drop):
@@ -177,6 +214,8 @@ async def run(root, options):
                 )
 
             await exercise_jobs(post, service.jobs)
+            if options.contention:
+                await pairing_contention(post, service.pairing.path)
             if not options.jobs_only:
                 for delay, drop in [(0, False), (options.delay, False), (options.delay, True)]:
                     for size in (0, *BLOCKS):
@@ -189,5 +228,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--delay", type=int, default=45, help="Extra latency per request, milliseconds")
     parser.add_argument("--jobs-only", action="store_true")
+    parser.add_argument("--contention", action="store_true", help="Hold the temporary device DB for 250 ms")
     with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):
         asyncio.run(run(Path(tmp), parser.parse_args()))
