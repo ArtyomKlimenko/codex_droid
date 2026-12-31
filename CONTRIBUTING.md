@@ -24,6 +24,14 @@ python -m build --wheel
 
 Tests use temporary directories and synthetic data. To exercise an installed [Codex CLI](https://developers.openai.com/codex/cli/) with an isolated profile and a local fixture for model responses, run `CODEX_DROID_TEST_CLI=1 python -m unittest tests.test_cli -v`. This checks actual thread creation, resume and history without using your account.
 
+See [bridge benchmarks](docs/BRIDGE_BENCHMARKS.md) for reproducible measurements of project grouping, history paging, SQLite contention and interrupted transfers. For additional static checks with Ruff, mypy and the voice extra installed, run the following.
+
+```bash
+ruff check .
+ruff format --check .
+mypy --follow-untyped-imports --check-untyped-defs --explicit-package-bases codex_droid scripts
+```
+
 - `codex_droid/__main__.py` starts the private listener. `identity.py` and `pairing.py` handle the desktop certificate and one-device enrollment.
 - `server.py` and `wire.py` implement the authenticated HTTPS interface and bounded transfers.
 - `codex_adapter.py` talks to the local [app-server](https://developers.openai.com/codex/app-server/). `library.py` and `projects.py` turn desktop state into mobile pages. `jobs.py` tracks independent turns, questions and file handoff.
