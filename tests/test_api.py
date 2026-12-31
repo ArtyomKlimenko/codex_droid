@@ -114,6 +114,7 @@ class DroidApi(unittest.IsolatedAsyncioTestCase):
     async def test_authorization(self):
         await self.post("home", status=401, anon=True)
         await self.post("start", status=401, anon=True)
+        await self.post("start_full", status=401, anon=True)
         await self.post("pair", dict(code=self.code, secret=secrets.token_hex(32)), 403, True)
         await self.post("unpair")
         for op in (
@@ -308,6 +309,25 @@ class DroidApi(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((target["model"], target["effort"]), (model, "xhigh"))
         self.assertTrue(done["changes"][0]["diff"])
         self.assertTrue(done["files"])
+
+    async def test_full_access_is_an_explicit_new_chat_choice(self):
+        self.assertTrue((await self.post("settings"))["new_chat_access"])
+        self.assertFalse((await self.post("settings", dict(chat="mobile0")))["new_chat_access"])
+        payload = dict(id=secrets.token_hex(16), text="New chat")
+        await self.post("start_full", payload, 400)
+        await self.post("start_full", dict(payload, access="full", chat="mobile0"), 400)
+        await self.post("start", dict(payload, access="full"), 400)
+        self.assertEqual(self.fake.count, 0)
+        with patch.object(self.fake, "run", wraps=self.fake.run) as run:
+            started = await self.post("start_full", dict(payload, access="full"))
+            self.assertEqual(started["access"], "full")
+            done = await self.wait(started, "done")
+            self.assertEqual(done["access"], "full")
+            self.assertTrue(run.await_args.kwargs["full_access"])
+            replay = await self.post("start_full", dict(payload, access="full"))
+            self.assertEqual(replay["chat"], done["chat"])
+            await self.post("start", payload, 409)
+            self.assertEqual(run.await_count, 1)
 
     async def test_question_and_approval(self):
         j = await self.task("question approval")

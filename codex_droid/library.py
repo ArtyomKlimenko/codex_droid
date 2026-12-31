@@ -326,6 +326,7 @@ class Library:
             opts = await self.adapter.model_options(cwd=target["cwd"])
         mobile = {**opts, "preferences": self.prefs.get(tid, {}) if tid else {}}
         mobile["canPlan"] = bool(opts.get("models"))
+        mobile["new_chat_access"] = not tid
         if not opts.get("models"):
             mobile["note"] = (
                 tr("Codex пока не вернул список моделей.", "Codex has not returned the model list yet.")

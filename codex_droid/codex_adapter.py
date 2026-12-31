@@ -898,9 +898,17 @@ class CodexAdapter:
         observer=None,
         mode=None,
         persist_images=None,
+        full_access=False,
     ):
         if mode not in (None, "plan", "default"):
             raise RpcError(tr("Неизвестный режим Codex.", "Unknown Codex mode."))
+        if chat_id and full_access:
+            raise RpcError(
+                tr(
+                    "Полный доступ можно выбрать при создании чата.",
+                    "Select full access when creating a chat.",
+                )
+            )
 
         async def message(tid):
             # A newly created thread gets its ID only after thread/start.
@@ -938,6 +946,8 @@ class CodexAdapter:
                     model, effort = await _turn_overrides(rpc, model, effort, response.get("modelProvider"))
             else:
                 options = {"cwd": str(workdir)}
+                if full_access:
+                    options["sandbox"] = "danger-full-access"
                 if project_id:
                     try:
                         project = (await rpc.call("project/read", {"projectId": project_id}))["project"]
@@ -963,6 +973,13 @@ class CodexAdapter:
                     if effort is not None:
                         options["config"] = {"model_reasoning_effort": effort}
                 response = await rpc.call("thread/start", options)
+                if full_access and (response.get("sandbox") or {}).get("type") != "dangerFullAccess":
+                    raise RpcError(
+                        tr(
+                            "Codex на ПК не подтвердил полный доступ.",
+                            "Codex on the PC did not confirm full access.",
+                        )
+                    )
                 chat_id = response["thread"]["id"]
             if model is None and effort is not None:
                 choices = await _model_efforts(

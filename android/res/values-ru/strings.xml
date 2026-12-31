@@ -430,6 +430,11 @@
     <string name="pairing_scope">"Телефон получит доступ к чатам вашего аккаунта Codex и сможет запускать задачи с правами ПК. Подключайте только свои устройства."</string>
     <string name="plan_on">"Режим плана включён"</string>
     <string name="plan_off">"Режим плана выключен"</string>
+    <string name="chat_access">"Права доступа чата"</string>
+    <string name="chat_access_default">"Доступ по умолчанию"</string>
+    <string name="chat_access_default_hint">"Использовать настройки доступа Codex на ПК."</string>
+    <string name="chat_access_full">"Полный доступ"</string>
+    <string name="chat_access_full_hint">"Codex сможет использовать сеть и работать с файлами, доступными вашей учётной записи на ПК."</string>
     <string name="external_turn">"Остановка не подтверждена. Проверьте ход в открытом чате Codex на ПК."</string>
     <string name="check_queue">"Проверьте очередь и историю в Codex на ПК перед повторной отправкой."</string>
     <string name="remote_access">"Подключение вне дома"</string>

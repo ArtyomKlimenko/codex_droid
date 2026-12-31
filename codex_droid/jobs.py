@@ -54,6 +54,8 @@ def request_digest(data):
     fields.append(data.get("uploads", []))
     if data.get("after"):
         fields.append(data["after"])
+    if data.get("access"):
+        fields.append({"access": data["access"]})
     return hashlib.sha256(json.dumps(fields, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -384,6 +386,14 @@ class Jobs:
                 )
             tid = data.get("chat") or ""
             fid = data.get("folder") or ""
+            full_access = data.get("access") == "full"
+            if tid and full_access:
+                raise Problem(
+                    tr(
+                        "Полный доступ можно выбрать при создании чата.",
+                        "Select full access when creating a chat.",
+                    )
+                )
             prompt = checked_text(data, MAX_PROMPT)
             ids = data.get("uploads", [])
             if (
@@ -477,6 +487,9 @@ class Jobs:
                 recoverUploads=list(ids),
                 requestDigest=request_digest(data),
             )
+            if full_access:
+                job["access"] = "full"
+                dest["full_access"] = True
             # Only a client explicitly targeting a particular active request can queue
             # behind it. Recheck after all I/O, before the idempotent admission commit.
             parent = self.live.get(after)

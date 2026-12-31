@@ -12,7 +12,14 @@ from unittest.mock import patch
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from codex_droid.codex_adapter import CodexAdapter, ExternalTurn, RpcError, _connection, _writer_held
+from codex_droid.codex_adapter import (
+    CodexAdapter,
+    ExternalTurn,
+    RpcError,
+    _connection,
+    _resume,
+    _writer_held,
+)
 
 
 @unittest.skipUnless(os.getenv("CODEX_DROID_TEST_CLI") == "1", "opt in with CODEX_DROID_TEST_CLI=1")
@@ -103,6 +110,22 @@ stream_max_retries = 0
             self.assertIn("First message", "\n".join(messages))
             self.assertIn("Local reply 2", "\n".join(messages))
             self.assertEqual(requests, ["/v1/responses"] * 2)
+
+    async def test_full_access_survives_reopening_a_new_chat(self):
+        async with self.isolated() as (adapter, _):
+
+            async def event(kind, data):
+                if kind == "control":
+                    self.fail("Unexpected approval in the full access fixture")
+
+            default_id, _ = await adapter.run(None, "Default access", event)
+            full_id, _ = await adapter.run(None, "Full access", event, full_access=True)
+            async with _connection(adapter.cwd.parent) as rpc:
+                default = await _resume(rpc, default_id)
+                self.assertEqual(default["sandbox"]["type"], "readOnly")
+                full = await _resume(rpc, full_id)
+                self.assertEqual(full["sandbox"]["type"], "dangerFullAccess")
+                self.assertEqual(full["approvalPolicy"], default["approvalPolicy"])
 
     async def two_owners(self, scenario):
         release = asyncio.Event()

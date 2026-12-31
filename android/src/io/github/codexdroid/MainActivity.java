@@ -55,6 +55,7 @@ public final class MainActivity extends LibraryActivity {
       modelView,
       effortView,
       planView,
+      accessView,
       jobText,
       jobTimer,
       jobAction,
@@ -81,7 +82,7 @@ public final class MainActivity extends LibraryActivity {
     String tag, text = "", retry = "", signature = "", error = "";
     JSONObject submitted;
     String model = "", effort = "", mode = "";
-    boolean override;
+    boolean override, fullAccess;
     int transfers;
     boolean submitting, loaded, recordingUpload;
     final ArrayList<JSONObject> files = new ArrayList<>();
@@ -97,7 +98,10 @@ public final class MainActivity extends LibraryActivity {
   }
 
   String packDraft(Draft d) {
-    return d.text.isEmpty() && d.files.isEmpty() && !d.override
+    return d.text.isEmpty()
+            && d.files.isEmpty()
+            && !d.override
+            && (!d.fullAccess || d.submitted == null)
         ? ""
         : obj(
                 "text",
@@ -112,6 +116,8 @@ public final class MainActivity extends LibraryActivity {
                 d.submitted,
                 "override",
                 d.override,
+                "fullAccess",
+                d.fullAccess,
                 "model",
                 d.model,
                 "effort",
@@ -186,6 +192,7 @@ public final class MainActivity extends LibraryActivity {
                 d.signature = value(data, "signature");
                 d.submitted = data.optJSONObject("submitted");
                 d.override = data.optBoolean("override");
+                d.fullAccess = data.optBoolean("fullAccess");
                 d.mode = value(data, "mode");
                 d.model = value(data, "model");
                 d.effort = value(data, "effort");
@@ -213,6 +220,7 @@ public final class MainActivity extends LibraryActivity {
         draft.effort = value(failed, "effort");
         draft.mode = value(failed, "mode");
         draft.override = true;
+        draft.fullAccess = tid.isEmpty() && "full".equals(value(failed, "access"));
         draft.retry = draft.signature = "";
         draft.submitted = null;
         JSONArray files = array(failed, "recoverFiles");
@@ -329,7 +337,11 @@ public final class MainActivity extends LibraryActivity {
       body.getViewTreeObserver().removeOnGlobalLayoutListener(fitComposer);
     fitComposer = null;
     timer.removeCallbacks(saveLater);
-    if (draft != null) saveDraft(draft);
+    if (draft != null) {
+      if (draft.text.isEmpty() && draft.files.isEmpty() && draft.submitted == null)
+        draft.fullAccess = false;
+      saveDraft(draft);
+    }
     cancelRecording(false);
     messages.clear();
     previews.clear();
@@ -629,6 +641,8 @@ public final class MainActivity extends LibraryActivity {
     pad(attachRail, 4, 7, 4, 2);
     attachScroll.addView(attachRail);
     attachScroll.setVisibility(View.GONE);
+    accessView = add(composer, middle(text("", 13, SUB, true)), MATCH, 48);
+    accessView.setVisibility(View.GONE);
     modelRow = add(composer, row(), MATCH, 50);
     pad(modelRow, 2, 1, 2, 1);
     modelView = add(modelRow, limit(text("", 13, MINT, true), 1), 0, MATCH, 1);
@@ -701,7 +715,8 @@ public final class MainActivity extends LibraryActivity {
           // Budget for the actual line height, the keyboard and any visible status rows.
           // Moving inside the same size class must still recalculate the number of lines.
           int available = height - dp(34) - Math.min(dp(75), height / 4);
-          for (View part : new View[] {top, historyNotice, tracker, helper, modelRow, attachScroll})
+          for (View part :
+              new View[] {top, historyNotice, tracker, helper, accessView, modelRow, attachScroll})
             if (part.getVisibility() == View.VISIBLE) available -= part.getHeight();
           int lines =
               Math.max(
@@ -951,6 +966,49 @@ public final class MainActivity extends LibraryActivity {
         });
   }
 
+  private boolean supportsNewChatAccess() {
+    return settings != null && settings.optBoolean("new_chat_access");
+  }
+
+  private void updateAccess() {
+    boolean full = draft != null && draft.fullAccess;
+    boolean visible = tid.isEmpty() && !running(job()) && (supportsNewChatAccess() || full);
+    accessView.setVisibility(visible ? View.VISIBLE : View.GONE);
+    if (!visible) return;
+    accessView.setText(
+        str(full ? R.string.chat_access_full : R.string.chat_access_default) + "  ⌄");
+    accessView.setTextColor(full ? AMBER : SUB);
+    touch(accessView, full ? PANEL : RAISED, 12, this::chooseAccess);
+    accessView.setEnabled(draft != null && draft.loaded && !draft.submitting);
+  }
+
+  private void chooseAccess() {
+    if (draft == null || !draft.loaded || draft.submitting || !tid.isEmpty() || running(job()))
+      return;
+    LinearLayout l = sheet(str(R.string.chat_access));
+    choice(
+        l,
+        str(R.string.chat_access_default),
+        str(R.string.chat_access_default_hint),
+        !draft.fullAccess,
+        () -> selectAccess(false));
+    if (supportsNewChatAccess())
+      choice(
+          l,
+          str(R.string.chat_access_full),
+          str(R.string.chat_access_full_hint),
+          draft.fullAccess,
+          () -> selectAccess(true));
+  }
+
+  private void selectAccess(boolean full) {
+    if (draft == null || draft.submitting || !tid.isEmpty() || running(job())) return;
+    draft.fullAccess = full;
+    saveDraft(draft);
+    closeSheet();
+    updateAccess();
+  }
+
   void loadSettings() {
     if (loadingModels) return;
     int g = generation;
@@ -983,6 +1041,7 @@ public final class MainActivity extends LibraryActivity {
             }
           }
           updateModel();
+          updateAccess();
           if (wantModels) {
             wantModels = false;
             selector(wantEffort);
@@ -1785,6 +1844,7 @@ public final class MainActivity extends LibraryActivity {
     }
     // Keep task views and listeners intact while typing.
     if (textChangedOnly) return;
+    updateAccess();
     clip.setEnabled(!active && !draft.submitting && !voice && draft.loaded);
     clip.setAlpha(clip.isEnabled() ? 1f : .4f);
     microphone.setEnabled(!draft.recordingUpload && !draft.submitting && !question && draft.loaded);
@@ -2057,12 +2117,12 @@ public final class MainActivity extends LibraryActivity {
             useOwnerSettings ? "" : mode,
             "uploads",
             uploads);
-    if (enqueue) {
-      try {
-        payload.put("after", value(j, "id"));
-      } catch (JSONException impossible) {
-        throw new AssertionError(impossible);
-      }
+    boolean fullAccess = tid.isEmpty() && d.fullAccess;
+    try {
+      if (enqueue) payload.put("after", value(j, "id"));
+      if (fullAccess) payload.put("access", "full");
+    } catch (JSONException impossible) {
+      throw new AssertionError(impossible);
     }
     String signature = digest(payload.toString());
     // Store just enough to acknowledge a lost start response from a later sync.
@@ -2099,7 +2159,7 @@ public final class MainActivity extends LibraryActivity {
     app.submitting++;
     app.beginWatch();
     app.command(
-        () -> app.api.call("start", payload),
+        () -> app.api.call(fullAccess ? "start_full" : "start", payload),
         result -> {
           app.submitting = Math.max(0, app.submitting - 1);
           d.submitting = false;
@@ -2160,6 +2220,7 @@ public final class MainActivity extends LibraryActivity {
     JSONArray sentFiles = array(sent, "uploads");
     for (int i = 0; i < sentFiles.length(); ++i) used.add(sentFiles.optString(i));
     d.files.removeIf(file -> used.contains(value(file, "id")));
+    d.fullAccess = false;
     accepted(d, key, value(result, "chat"));
     if (!alive()) return;
     if (draft == d && page == THREAD) {

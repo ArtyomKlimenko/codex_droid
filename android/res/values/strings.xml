@@ -430,6 +430,11 @@
     <string name="pairing_scope">"A paired phone can read chats across your Codex account and start tasks with the PC’s permissions. Pair only your own phone and PC."</string>
     <string name="plan_on">"Plan mode on"</string>
     <string name="plan_off">"Plan mode off"</string>
+    <string name="chat_access">"Chat access"</string>
+    <string name="chat_access_default">"Default access"</string>
+    <string name="chat_access_default_hint">"Use the access settings from Codex on your PC."</string>
+    <string name="chat_access_full">"Full access"</string>
+    <string name="chat_access_full_hint">"Codex can use the network and access files available to your account on the PC."</string>
     <string name="external_turn">"Stop not confirmed. Check the turn in the open Codex chat on the PC."</string>
     <string name="check_queue">"Check the queue and history in Codex on the PC before resending."</string>
     <string name="remote_access">"Connect away from home"</string>

@@ -253,7 +253,10 @@ class Service:
                     entry.path.unlink(missing_ok=True)
         elif op == "sync":
             result = await self.jobs.sync(data.get("since"), data.get("wait") is True)
-        elif op == "start":
+        elif op in ("start", "start_full"):
+            access = "full" if op == "start_full" else ""
+            if data.get("access", "") != access:
+                raise Problem(tr("Неизвестный режим доступа Codex.", "Unknown Codex access mode."))
             result = await self.jobs.start(data)
         elif op == "fork":
             result = await self.jobs.fork_draft(data.get("id"))
