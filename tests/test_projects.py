@@ -250,3 +250,61 @@ class ProjectDiscovery(unittest.IsolatedAsyncioTestCase):
         folders = codex_folders([dict(id="shared", cwd=str(self.repo))], server_projects=projects)
         self.assertIsNone(folders[-1].cwd)
         self.assertEqual([c["id"] for c in folders[-1].chats], ["shared"])
+
+    def test_closest_root_wins_then_primary_and_ties_never_fall_back_to_parent(self):
+        nested = self.repo / "tools"
+        shared = nested / "shared"
+        paths = {
+            "parent": [self.repo, nested],
+            "tools": [nested, nested, shared],
+            "other": [self.start, shared],
+        }
+        chats = [
+            dict(id="parent-chat", cwd=str(self.repo)),
+            dict(id="at-root", cwd=str(nested)),
+            dict(id="below-root", cwd=str(nested / "src")),
+            dict(id="ambiguous", cwd=str(shared / "work")),
+            dict(id="sibling", cwd=str(self.repo) + "-elsewhere"),
+        ]
+        projects = [
+            dict(id=pid, name=pid, roots=[dict(path=str(path)) for path in roots])
+            for pid, roots in paths.items()
+        ]
+        for order in (projects, projects[::-1]):
+            folders = codex_folders(chats, server_projects=order)
+            self.assertEqual(
+                {f.project_id: [chat["id"] for chat in f.chats] for f in folders},
+                {
+                    "parent": ["parent-chat"],
+                    "tools": ["at-root", "below-root"],
+                    "other": [],
+                    None: ["ambiguous", "sibling"],
+                },
+            )
+
+    def test_legacy_tie_is_distinct_from_a_new_cli_folder(self):
+        self.sidebar(
+            {
+                "local-projects": {
+                    pid: {"name": pid, "rootPaths": [str(self.repo)]} for pid in ("one", "two")
+                },
+            }
+        )
+        chats = [dict(id="clash", cwd=str(self.repo / "src")), dict(id="cli", cwd=str(self.start))]
+        one, two, cli, loose = codex_folders(chats)
+        self.assertEqual((one.chats, two.chats), ([], []))
+        self.assertEqual(cli.cwd, str(self.start))
+        self.assertEqual(cli.chats, chats[1:])
+        self.assertIsNone(loose.cwd)
+        self.assertEqual(loose.chats, chats[:1])
+
+    def test_malformed_optional_project_fields_keep_other_projects_visible(self):
+        projects = [
+            dict(id="empty", name="Empty", roots=3),
+            dict(id="repo", name="Repo", roots=[dict(path=str(self.repo))]),
+        ]
+        chat = dict(id="chat", cwd=str(self.repo), project_id=[])
+        empty, repo = codex_folders([chat], assignments={"chat": {}}, server_projects=projects)
+        self.assertEqual(empty.chats, [])
+        self.assertIsNone(empty.cwd)
+        self.assertEqual(repo.chats, [chat])
