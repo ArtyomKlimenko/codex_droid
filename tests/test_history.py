@@ -195,6 +195,51 @@ class History(unittest.IsolatedAsyncioTestCase):
             token = page["older"]
         self.assertEqual(all_rows, list(range(165)))
 
+    async def test_replay_keeps_one_snapshot_and_its_attachment_versions(self):
+        doc = self.files.save("result.txt", io.BytesIO(b"first version"))
+        raw = ["Codex · [[DROID_FILE:result.txt]]", *(f"Codex · {i}" for i in range(32))]
+        self.fake.history[self.tid] = raw
+        with patch.object(self.fake, "history_page", wraps=self.fake.history_page) as read:
+            first = await self.lib.history(self.tid)
+            self.fake.history[self.tid] = ["Codex · changed"]
+            self.files.save("result.txt", io.BytesIO(b"second version"))
+            second = await self.lib.history(self.tid, first["older"])
+            replay = await self.lib.history(self.tid, first["older"])
+            self.assertEqual(second["messages"], replay["messages"])
+            self.assertEqual([int(row["text"]) for row in replay["messages"]], list(range(16)))
+            for page in (second, replay):
+                last = await self.lib.history(self.tid, page["older"])
+                self.assertEqual(last["messages"][0]["attachments"], [doc.id])
+            read.assert_awaited_once()
+            older = await self.lib.history(self.tid, last["older"])
+            self.assertFalse(older["older"])
+            self.assertEqual(read.await_count, 2)
+
+    async def test_first_page_never_returns_an_evicted_continuation(self):
+        self.fake.history[self.tid] = [f"Codex · {i}" for i in range(17)]
+        first = await self.lib.history(self.tid)
+        self.lib.cursors.clear()  # Other conversations exhausted the bounded cursor cache.
+        with self.assertRaises(Problem) as ex:
+            await self.lib.history(self.tid, first["older"])
+        self.assertEqual(ex.exception.status, 409)
+        refreshed = await self.lib.history(self.tid)
+        self.assertEqual(refreshed["messages"], first["messages"])
+        previous = await self.lib.history(self.tid, refreshed["older"])
+        self.assertEqual([row["text"] for row in previous["messages"]], ["0"])
+
+    async def test_history_continuation_is_locale_specific(self):
+        current = language.set("en")
+        try:
+            first = await self.lib.history(self.tid)
+            language.set("ru")
+            with self.assertRaises(Problem) as ex:
+                await self.lib.history(self.tid, first["older"])
+            self.assertEqual(ex.exception.status, 409)
+            language.set("en")
+            self.assertTrue((await self.lib.history(self.tid, first["older"]))["messages"])
+        finally:
+            language.reset(current)
+
     async def test_turn_identity_and_same_text_steer(self):
         def turn(key, messages):
             items = [dict(type="userMessage", content=[dict(type="text", text=s)]) for s in messages]

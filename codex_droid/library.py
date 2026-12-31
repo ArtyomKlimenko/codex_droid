@@ -8,6 +8,7 @@ import re
 import secrets
 import time
 from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
 
 from .chat_files import ChatFiles, display_attachments
@@ -53,6 +54,17 @@ def short_message(message, names=None):
     return {"role": role, "text": message.strip()}
 
 
+@dataclass(frozen=True, slots=True)
+class _HistoryCursor:
+    """Replays share one formatted CLI page and its original file references."""
+
+    key: tuple[str, str]
+    remote: str | None
+    rows: list[dict]
+    end: int
+    refs: dict[str, str]
+
+
 class Library:
     def __init__(self, root, adapter=None, *, workspace=None):
         self.root = root
@@ -61,10 +73,10 @@ class Library:
         self.chats = {}
         self.folders = {}
 
-        self.refreshed = -100
-        self.indexed = -100
+        self.refreshed = -100.0
+        self.indexed = -100.0
         self.lock = asyncio.Lock()
-        self.cursors = OrderedDict()
+        self.cursors: OrderedDict[str, _HistoryCursor] = OrderedDict()
         self.pages = OrderedDict()
         self.catalog = None
         self.changes = 0
@@ -345,7 +357,8 @@ class Library:
     def _messages(self, tid, raw, refs):
         messages = []
         for item in raw:
-            images, names, turn, paths = [], [], "", []
+            names: list[str] = []
+            images, turn, paths = [], "", []
             if isinstance(item, tuple):
                 item, paths, *identity = item
                 if identity:
@@ -399,36 +412,35 @@ class Library:
         cache_key = (tid, language.get())
         index = dict(files=[], unavailable=0)
         if token:
-            if (
-                not isinstance(token, str)
-                or token not in self.cursors
-                or self.cursors[token][0] != cache_key
-            ):
+            state = self.cursors.get(token) if isinstance(token, str) else None
+            if state is None or state.key != cache_key:
                 raise Problem(
                     tr("Страница устарела. Обновите чат.", "Page expired. Refresh the chat."), 409
                 )
-            _, cursor, leftover, refs = self.cursors[token]
+            cursor, rows, end, refs = state.remote, state.rows, state.end, state.refs
         else:
-            cursor, leftover = None, []
+            cursor, end = None, 0
             cached = self.history_cache.get(cache_key)
             if not force and cached and time.monotonic() - cached[0] < 5:
-                return cached[1]
+                older = cached[1]["older"]
+                if not older or older in self.cursors:
+                    return cached[1]
             index = await asyncio.to_thread(self.document_index, tid)
             # Newest entry first. Multiple saved versions remain selectable on Android.
             refs = {f["name"]: f["id"] for f in reversed(index["files"])}
-        if leftover:
-            messages = list(leftover)
-        else:
+        if not end:
             raw, cursor = await self.adapter.history_page(tid, cursor, include_images=True)
-            messages = await asyncio.to_thread(self._messages, tid, raw, refs)
-        extra, messages = messages[:-16], messages[-16:]
+            rows = await asyncio.to_thread(self._messages, tid, raw, refs)
+            end = len(rows)
+        # Slice only the 16 rows sent to Android. A retry must not consume the cursor.
+        start = max(0, end - 16)
         more = ""
-        if extra or cursor is not None:
+        if start or cursor is not None:
             more = secrets.token_hex(12)
-            self.cursors[more] = (cache_key, cursor, extra, refs)
+            self.cursors[more] = _HistoryCursor(cache_key, cursor, rows if start else [], start, refs)
             while len(self.cursors) > 80:
                 self.cursors.popitem(last=False)
-        result = dict(messages=messages, older=more, **index)
+        result = dict(messages=rows[start:end], older=more, **index)
         # A turn can finish while the CLI reads its history. Do not cache that
         # old snapshot over an invalidation or a newer forced read.
         current = self.history_cache.get(cache_key)
