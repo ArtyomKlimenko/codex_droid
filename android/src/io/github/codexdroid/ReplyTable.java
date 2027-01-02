@@ -202,15 +202,13 @@ final class ReplyTable extends HorizontalScrollView {
         ui.pad(cell, 8, 9, 8, 9);
         cell.setGravity(Gravity.CENTER_VERTICAL | alignment[i]);
         cell.setAccessibilityHeading(header);
-        cell.setTextIsSelectable(true);
-        cell.setLinkTextColor(BLUE);
         line.addView(cell, new LinearLayout.LayoutParams(widths[i], MATCH));
       } else if (cell.getLayoutParams().width != widths[i]) {
         ViewGroup.LayoutParams params = cell.getLayoutParams();
         params.width = widths[i];
         cell.setLayoutParams(params);
       }
-      cell.setText(display(index, i), TextView.BufferType.SPANNABLE);
+      ui.selectable(cell, display(index, i));
       if (i == 0) {
         cell.setTranslationZ(1);
         cell.setBackgroundColor(background);

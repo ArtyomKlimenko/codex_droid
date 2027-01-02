@@ -1563,7 +1563,7 @@ public final class MainActivity extends LibraryActivity {
     loadImage(data, image, status, true);
   }
 
-  void thumbnail(LinearLayout parent, JSONObject file, boolean photo) {
+  View thumbnail(LinearLayout parent, JSONObject file, boolean photo) {
     String name = value(file, "name");
     JSONObject data =
         obj(
@@ -1632,6 +1632,7 @@ public final class MainActivity extends LibraryActivity {
       status.setText(R.string.loading_image);
       tile.post(reveal);
     }
+    return tile;
   }
 
   final class MessageView {
@@ -1681,7 +1682,7 @@ public final class MainActivity extends LibraryActivity {
           (me ? str(R.string.you) : "Codex") + (continuation ? str(R.string.continued) : ""));
       from.setTextColor(me ? 0xff9ecab9 : MINT);
       String raw = value(j, "text");
-      content.bind(raw, personal);
+      Map<String, View> fileCards = new LinkedHashMap<>();
       links.removeAllViews();
       JSONArray images = array(j, "images");
       for (int i = 0; i < images.length(); i++) {
@@ -1708,11 +1709,12 @@ public final class MainActivity extends LibraryActivity {
             if (name.equals(value(documents.optJSONObject(k), "name"))) count++;
           boolean multiple = count > 1;
           if (!multiple && imageName(name)) {
-            thumbnail(links, file, false);
+            fileCards.put(name, thumbnail(links, file, false));
             if (seen.size() >= 4) break;
             continue;
           }
           LinearLayout l = inset(add(links, row(), MATCH, WRAP), 0, 8, 2, 0);
+          fileCards.put(name, l);
           pad(l, 12, 10, 12, 10);
           l.setMinimumHeight(dp(52));
           add(l, symbol("file", BLUE, 20), 26, 28);
@@ -1751,6 +1753,7 @@ public final class MainActivity extends LibraryActivity {
           if (seen.size() >= 4) break;
         }
       }
+      content.bind(raw, personal, fileCards);
     }
   }
 

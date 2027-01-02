@@ -10,7 +10,8 @@ class MobileReplies(unittest.TestCase):
     def test_markdown_blocks(self):
         root = Path(__file__).resolve().parents[1]
         parser = root / "android/src/io/github/codexdroid/Markdown.java"
+        links = parser.with_name("WebLink.java")
         test = root / "tests/MarkdownTest.java"
         with tempfile.TemporaryDirectory() as classes:
-            subprocess.run(["javac", "-encoding", "UTF-8", "-d", classes, parser, test], check=True)
+            subprocess.run(["javac", "-encoding", "UTF-8", "-d", classes, parser, links, test], check=True)
             subprocess.run(["java", "-ea", "-cp", classes, "io.github.codexdroid.MarkdownTest"], check=True)

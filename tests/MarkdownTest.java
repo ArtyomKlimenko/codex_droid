@@ -29,7 +29,37 @@ public final class MarkdownTest implements Markdown.Output {
     return output;
   }
 
+  private static void links() {
+    String report = "https://example.test/a_(b(c))?view=full&n=2#итог";
+    String source = "[Отчёт](" + report + "), (http://127.0.0.1:8123/plain), «www.example.org».";
+    List<WebLink> found = WebLink.find(source, true);
+    assert found.size() == 3;
+    WebLink first = found.get(0);
+    assert first.url.equals(report);
+    assert source.substring(first.labelStart, first.labelEnd).equals("Отчёт");
+    assert source.substring(first.start, first.end).equals("[Отчёт](" + report + ")");
+    assert found.get(1).url.equals("http://127.0.0.1:8123/plain");
+    assert found.get(2).url.equals("https://www.example.org");
+    WebLink own = WebLink.find(source, false).get(0);
+    assert source.substring(own.start, own.end).equals(report);
+    List<WebLink> labeled = WebLink.find("[https://one.test](https://two.test/page)", true);
+    assert labeled.size() == 1 && labeled.get(0).url.equals("https://two.test/page");
+    assert WebLink.find("file:///data/a intent://a content://b javascript:open()", true).isEmpty();
+    assert WebLink.find("https:// http:///path https://a@b.test foohttps://x", true).isEmpty();
+    assert WebLink.find("HTTP://[::1]:8000/path.", true).get(0).url.equals("HTTP://[::1]:8000/path");
+    assert WebLink.find("a\n".repeat(5000) + "[Last](https://example.test/end)", true)
+        .get(0).url.endsWith("/end");
+    assert WebLink.find("[bad](https://bad.test/%zz) https://good.test/", true).size() == 1;
+    assert WebLink.find("https://one.test/a\n[Two](https://two.test/b)", true).size() == 2;
+  }
+
   public static void main(String[] args) {
+    links();
+    java.util.Set<String> names = java.util.Set.of("Ответ.txt", "Ответ.txt копия.pdf");
+    assert Markdown.fileAt("Файл · Ответ.txt копия.pdf.", 7, names).equals("Ответ.txt копия.pdf");
+    assert Markdown.fileAt("File · Ответ.txt", 7, names).equals("Ответ.txt");
+    assert Markdown.fileAt("File · Ответ.txt.old", 7, names).isEmpty();
+    assert Markdown.fileAt("File · missing.txt", 7, names).isEmpty();
     String grid =
         "| Name | Result | Count |\n| :-- | :-: | --: |\n"
             + "| x \\| y | `a | b` | 0 |\n| a<br />b | `<br>` | |";

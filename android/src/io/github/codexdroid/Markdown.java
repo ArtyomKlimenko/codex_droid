@@ -3,6 +3,7 @@ package io.github.codexdroid;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -18,6 +19,24 @@ final class Markdown {
 
   static boolean hasStructure(CharSequence text) {
     return STRUCTURE.matcher(text).find();
+  }
+
+  static final Pattern FILE_LABEL = Pattern.compile("(?:File|Файл) · ");
+
+  // A label can only refer to an existing card on this message. Prefer the longest
+  // complete name when several files share a prefix.
+  static String fileAt(String text, int start, Set<String> names) {
+    String match = "";
+    for (String name : names) {
+      if (name.length() <= match.length() || !text.startsWith(name, start)) continue;
+      int end = start + name.length();
+      if (end == text.length() || Character.isWhitespace(text.charAt(end))
+          || ",;:!?)]»".indexOf(text.charAt(end)) >= 0
+          || text.charAt(end) == '.'
+              && (end + 1 == text.length() || Character.isWhitespace(text.charAt(end + 1))))
+        match = name;
+    }
+    return match;
   }
 
   interface Output {

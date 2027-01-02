@@ -535,11 +535,10 @@ abstract class Ui extends Activity {
   static final Pattern STYLE =
       Pattern.compile(
           "(?m)^#{1,6} ([^\\n]+)|\\*\\*([^*\\n]{1,800})\\*\\*|`([^`\\n]{1,400})`"
-              + "|\\[([^\\]\\n]{1,240})\\]\\((https?://[^\\s()]{1,750})\\)"
-              + "|^[-*+] \\[([ xX])\\] |(^[-*+] )|(https?://[^\\s<>\\]\\)]+)|^> (.+)$");
+              + "|^[-*+] \\[([ xX])\\] |(^[-*+] )|^> (.+)$");
 
   CharSequence format(String raw) {
-    if (raw.length() > 9000) return raw;
+    if (raw.length() > 9000) return webLinks(new SpannableStringBuilder(raw), true);
     SpannableStringBuilder s = new SpannableStringBuilder();
     Matcher m = STYLE.matcher(raw);
     int pos = 0;
@@ -554,37 +553,97 @@ abstract class Ui extends Activity {
         s.append(m.group(3));
         span(s, new TypefaceSpan("monospace"), start);
         span(s, new ForegroundColorSpan(MINT), start);
-      } else if (m.group(6) != null) {
-        boolean checked = !m.group(6).equals(" ");
+      } else if (m.group(4) != null) {
+        boolean checked = !m.group(4).equals(" ");
         s.append(checked ? "☑  " : "☐  ");
         span(s, new ForegroundColorSpan(checked ? MINT : SUB), start);
-      } else if (m.group(7) != null) {
+      } else if (m.group(5) != null) {
         s.append("• ");
-      } else if (m.group(9) != null) {
-        s.append(m.group(9));
+      } else if (m.group(6) != null) {
+        s.append(m.group(6));
         span(s, new QuoteSpan(MINT, dp(2), dp(10)), start);
         span(s, new ForegroundColorSpan(SUB), start);
-      } else {
-        String url = m.group(5) != null ? m.group(5) : m.group(8);
-        s.append(m.group(4) != null ? m.group(4) : url);
-        span(
-            s,
-            new URLSpan(url) {
-              @Override
-              public void onClick(View widget) {
-                try {
-                  startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(getURL())));
-                } catch (Exception e) {
-                  hint(str(R.string.cannot_open_link_in_a));
-                }
-              }
-            },
-            start);
       }
       pos = m.end();
     }
     s.append(raw, pos, raw.length());
-    return s;
+    return webLinks(s, true);
+  }
+
+  CharSequence webLinks(SpannableStringBuilder text, boolean markdown) {
+    List<WebLink> links = WebLink.find(text.toString(), markdown);
+    for (int i = links.size() - 1; i >= 0; i--) {
+      WebLink link = links.get(i);
+      if (link.labelStart != link.start) {
+        text.delete(link.labelEnd, link.end);
+        text.delete(link.start, link.labelStart);
+      }
+      text.setSpan(
+          new URLSpan(link.url) {
+            @Override
+            public void onClick(View widget) {
+              try {
+                startActivity(
+                    new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(getURL()).normalizeScheme())
+                        .addCategory(Intent.CATEGORY_BROWSABLE));
+              } catch (ActivityNotFoundException | SecurityException e) {
+                hint(str(R.string.cannot_open_link_in_a));
+              }
+            }
+          },
+          link.start,
+          link.start + link.labelEnd - link.labelStart,
+          Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+    return text;
+  }
+
+  // TextView's selectable movement method must keep handling drags and long presses.
+  // Dispatch a link once, only for a short tap that starts and ends on the same span.
+  void selectable(TextView view, CharSequence text) {
+    view.setTextIsSelectable(true);
+    view.setLinksClickable(false);
+    view.setLinkTextColor(BLUE);
+    view.setText(text, TextView.BufferType.SPANNABLE);
+    view.setOnTouchListener(null);
+    if (!(text instanceof Spanned)
+        || ((Spanned) text).getSpans(0, text.length(), ClickableSpan.class).length == 0) return;
+    GestureDetector taps =
+        new GestureDetector(
+            this,
+            new GestureDetector.SimpleOnGestureListener() {
+              ClickableSpan down;
+
+              @Override
+              public boolean onDown(MotionEvent e) {
+                down = view.hasSelection() ? null : linkAt(view, e);
+                return down != null;
+              }
+
+              @Override
+              public boolean onSingleTapUp(MotionEvent e) {
+                if (down == null || down != linkAt(view, e)) return false;
+                down.onClick(view);
+                return true;
+              }
+            });
+    view.setOnTouchListener(
+        (v, event) -> {
+          taps.onTouchEvent(event);
+          return false;
+        });
+  }
+
+  private static ClickableSpan linkAt(TextView view, MotionEvent e) {
+    Layout layout = view.getLayout();
+    float x = e.getX() - view.getTotalPaddingLeft() + view.getScrollX();
+    int y = (int) e.getY() - view.getTotalPaddingTop() + view.getScrollY();
+    if (layout == null || y < 0 || y >= layout.getHeight()) return null;
+    int line = layout.getLineForVertical(y);
+    if (x < layout.getLineLeft(line) || x >= layout.getLineRight(line)) return null;
+    int offset = layout.getOffsetForHorizontal(line, x);
+    ClickableSpan[] links = ((Spanned) view.getText()).getSpans(offset, offset, ClickableSpan.class);
+    return links.length == 1 ? links[0] : null;
   }
 
   void span(SpannableStringBuilder s, Object span, int start) {

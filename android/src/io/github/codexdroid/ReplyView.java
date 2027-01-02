@@ -4,14 +4,21 @@ import static io.github.codexdroid.DroidApp.str;
 import static io.github.codexdroid.Ui.*;
 
 import android.graphics.Typeface;
+import android.text.SpannableStringBuilder;
 import android.text.Spanned;
+import android.text.style.ClickableSpan;
+import android.view.View;
 import android.widget.*;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
 
 /** A reply can contain prose, tables and preformatted sections in any order. */
 final class ReplyView extends LinearLayout implements Markdown.Output {
   private final Ui ui;
   private final int size;
+  private Map<String, View> cards = Collections.emptyMap();
 
   ReplyView(Ui ui, int size) {
     super(ui);
@@ -21,9 +28,14 @@ final class ReplyView extends LinearLayout implements Markdown.Output {
   }
 
   void bind(String raw, boolean personal) {
+    bind(raw, personal, Collections.emptyMap());
+  }
+
+  void bind(String raw, boolean personal, Map<String, View> fileCards) {
+    cards = fileCards;
     removeAllViews();
     ui.pad(this, 0, 3, personal ? 4 : 0, 0);
-    if (personal) paragraph(raw);
+    if (personal) paragraph(ui.webLinks(new SpannableStringBuilder(raw), false));
     else Markdown.render(raw, this);
   }
 
@@ -35,10 +47,30 @@ final class ReplyView extends LinearLayout implements Markdown.Output {
     gap();
     TextView body = ui.label(this, "", size, TEXT, false);
     body.setLineSpacing(ui.dp(2.6f), 1.04f);
-    body.setTextIsSelectable(true);
-    body.setLinksClickable(true);
-    body.setLinkTextColor(BLUE);
-    body.setText(text, TextView.BufferType.SPANNABLE);
+    if (!cards.isEmpty()) {
+      SpannableStringBuilder linked = new SpannableStringBuilder(text);
+      String plain = text.toString();
+      Matcher labels = Markdown.FILE_LABEL.matcher(plain);
+      while (labels.find()) {
+        String name = Markdown.fileAt(plain, labels.end(), cards.keySet());
+        View card = cards.get(name);
+        int end = labels.end() + name.length();
+        if (card == null || linked.getSpans(labels.start(), end, ClickableSpan.class).length != 0)
+          continue;
+        linked.setSpan(
+            new ClickableSpan() {
+              @Override
+              public void onClick(View widget) {
+                if (card.isAttachedToWindow()) card.performClick();
+              }
+            },
+            labels.start(),
+            end,
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+      }
+      text = linked;
+    }
+    ui.selectable(body, text);
   }
 
   @Override
