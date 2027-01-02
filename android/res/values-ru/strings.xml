@@ -50,6 +50,10 @@
     <string name="connecting">"Подключаюсь…"</string>
     <string name="new_action">"Новый"</string>
     <string name="new_chat">"Новый чат"</string>
+    <string name="new_draft">"Черновик"</string>
+    <string name="creating_chat">"Создаётся чат"</string>
+    <string name="chat_start_failed">"Чат не создан · Вернуть в черновик"</string>
+    <string name="draft_read_failed">"Не удалось прочитать черновик. Откройте чат ещё раз."</string>
     <string name="where_should_codex_work">"Где будет работать Codex?"</string>
     <string name="default_working_directory">"Рабочая папка по умолчанию"</string>
     <string name="back">"Назад"</string>

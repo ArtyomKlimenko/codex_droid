@@ -3,6 +3,8 @@ package io.github.codexdroid;
 import java.io.*;
 import java.nio.file.Files;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.HashMap;
 
 public final class MobileStateTest {
@@ -57,6 +59,43 @@ public final class MobileStateTest {
     assert DraftStore.transfer(cache, "job4", "new.folder", "draft.chat4", "edited before ack");
     assert cache.read("draft.chat4").equals("edited before ack");
     assert cache.read("new.folder").isEmpty();
+  }
+
+  static void newChats() {
+    NewChats index = new NewChats();
+    assert index.scan("");
+    assert !index.scan("");
+    assert index.scan("one");
+    index.draft("", "Default draft", "", false, 5);
+    index.draft("one", "Первый текст", "", false, 8);
+    index.draft("two", "Photo", "", false, 6);
+    index.draft("empty", "", "", false, 10);
+    List<NewChats.Row> none = Collections.emptyList();
+    java.util.Set<String> noChats = Collections.emptySet();
+    List<NewChats.Row> rows = index.select(none, noChats, "", "", false);
+    assert rows.size() == 3 && rows.get(0).folder.equals("one") && rows.get(2).folder.isEmpty();
+    assert index.select(none, noChats, "", "пЕРВЫЙ", false).size() == 1;
+    assert index.select(none, noChats, "one", "Photo", false).isEmpty();
+    assert index.select(none, noChats, "", "", true).isEmpty();
+    index.draft("one", "Sending", "request", true, 12);
+    assert index.select(none, noChats, "one", "", false).get(0).state == NewChats.State.SENDING;
+    NewChats.Row pending =
+        new NewChats.Row("one", "Sending", "request", "", NewChats.State.STARTING, 12);
+    rows = index.select(Collections.singleton(pending), noChats, "one", "", false);
+    assert rows.size() == 1 && !rows.get(0).local();
+    index.draft("one", "A different draft", "", false, 15);
+    rows = index.select(Collections.singleton(pending), noChats, "one", "", false);
+    assert rows.size() == 2 && rows.get(0).local();
+    NewChats.Row assigned =
+        new NewChats.Row("one", "Sending", "request", "thread", NewChats.State.RUNNING, 12);
+    List<NewChats.Row> jobs = Arrays.asList(assigned, assigned);
+    assert index.select(jobs, noChats, "one", "", false).size() == 2;
+    rows = index.select(jobs, Collections.singleton("thread"), "one", "", false);
+    assert rows.size() == 1 && rows.get(0).title.equals("A different draft");
+    index.draft("one", "", "", false, 16);
+    assert index.select(none, noChats, "one", "", false).isEmpty();
+    index.clear();
+    assert index.scan("") && index.select(none, noChats, "", "", false).isEmpty();
   }
 
   static void exports() throws Exception {
@@ -254,6 +293,7 @@ public final class MobileStateTest {
     assert UsageSummary.legacy("No usage windows").isEmpty();
     assert UsageSummary.legacy("Other\n1d · 75% left, resets later").isEmpty();
     drafts();
+    newChats();
     exports();
     updates();
     history();

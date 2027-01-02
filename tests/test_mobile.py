@@ -17,6 +17,7 @@ class MobileState(unittest.TestCase):
             for name in (
                 "Endpoint.java",
                 "DraftStore.java",
+                "NewChats.java",
                 "ExportFile.java",
                 "UpdateState.java",
                 "HistoryState.java",

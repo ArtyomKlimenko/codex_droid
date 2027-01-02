@@ -50,6 +50,10 @@
     <string name="connecting">"Connecting…"</string>
     <string name="new_action">"New"</string>
     <string name="new_chat">"New chat"</string>
+    <string name="new_draft">"Draft"</string>
+    <string name="creating_chat">"Creating chat"</string>
+    <string name="chat_start_failed">"Could not create chat · Restore draft"</string>
+    <string name="draft_read_failed">"Could not read the draft. Reopen this chat to retry."</string>
     <string name="where_should_codex_work">"Where should Codex work?"</string>
     <string name="default_working_directory">"Default working directory"</string>
     <string name="back">"Back"</string>

@@ -353,6 +353,48 @@ class DroidApi(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await future, text)
                 await self.wait(job, "done")
 
+    async def test_new_chat_is_reachable_by_request_until_catalog_catches_up(self):
+        folder = (await self.post("home"))["folders"][0]["id"]
+        payload = dict(id=secrets.token_hex(16), folder=folder, text="Проверить новый чат")
+        release = asyncio.Event()
+        dispatch = self.fake.run
+
+        async def delayed(*args, **kwargs):
+            await release.wait()
+            return await dispatch(*args, **kwargs)
+
+        self.fake.run = delayed
+        try:
+            started = await self.post("start", payload)
+            self.assertEqual(started["chat"], "")
+            pending = (await self.post("sync"))["jobs"][0]
+            self.assertEqual((pending["id"], pending["folder"]), (payload["id"], folder))
+            self.assertEqual((await self.post("job", {"id": pending["id"]}))["prompt"], payload["text"])
+            self.assertEqual((await self.post("start", payload))["id"], pending["id"])
+        finally:
+            release.set()
+        done = await self.wait(started, "done")
+        self.assertEqual(self.fake.count, 1)
+        self.assertEqual((await self.post("sync"))["jobs"][0]["chat"], done["chat"])
+        recent = await self.post("home", {"folder": folder, "pageSize": 10})
+        self.assertEqual([row["id"] for row in recent["chats"]].count(done["chat"]), 1)
+
+    async def test_rejected_new_chat_keeps_the_original_prompt_for_explicit_restore(self):
+        async def unavailable(*args, **kwargs):
+            raise RuntimeError("offline test")
+
+        self.fake.run = unavailable
+        prompt = "Сначала проверь проект.\n" + "Пример длинного запроса " * 70
+        with self.assertLogs(level="WARNING"):
+            started = await self.task(prompt, chat="")
+            failed = await self.wait(started, "failed")
+        self.assertTrue(failed["recoverable"])
+        self.assertEqual((failed["chat"], failed["prompt"]), ("", prompt))
+        summary = (await self.post("sync"))["jobs"][0]
+        self.assertTrue(summary["recoverable"])
+        self.assertNotIn("prompt", summary)
+        self.assertEqual(summary["id"], started["id"])
+
     async def test_new_chat_with_effort(self):
         h = await self.post("home")
         first = h["folders"][0]

@@ -54,6 +54,9 @@ abstract class LibraryActivity extends Ui {
   String folder = "", query = "", openJob = null, connectionError = "";
   final LinkedHashMap<String, JSONObject> folders = new LinkedHashMap<>();
   final ChatIndex chats = new ChatIndex();
+  final NewChats newChats = new NewChats();
+  private final Map<String, JSONObject> starts = new LinkedHashMap<>();
+  private JSONObject lastJobs = obj();
   LinearLayout root, body, nav, folderList, taskList, onlineBar;
   TextView badge, connectionText, resultLabel, shareNote;
   TextView watchNotice;
@@ -237,6 +240,8 @@ abstract class LibraryActivity extends Ui {
       timer.post(tick);
       if (app.watcher != null) app.watcher.wake();
       sync();
+      // The watcher can deliver the first thread ID or a complete turn while paused.
+      if (lastJobs != app.snapshot) onJobs(lastJobs, app.snapshot);
       if (SystemClock.elapsedRealtime() - checkedHome > 25000) refresh(false);
       if (page == THREAD) chatJobs(obj(), app.snapshot);
     }
@@ -585,6 +590,9 @@ abstract class LibraryActivity extends Ui {
 
   void disconnected() {
     authorized = false;
+    newChats.clear();
+    starts.clear();
+    lastJobs = obj();
     checkingLimits = false;
     nextLimits = 0;
     limitsError = "";
@@ -616,6 +624,7 @@ abstract class LibraryActivity extends Ui {
     baseHome = cached ? index : null;
     setIndex(index);
     library(RECENT);
+    if (app.snapshot.has("jobs")) onJobs(lastJobs, app.snapshot);
     refresh(false);
     sync();
     if (app.active == this) timer.post(tick);
@@ -629,6 +638,7 @@ abstract class LibraryActivity extends Ui {
 
   void setIndex(JSONObject data) {
     chats.load(data);
+    starts.values().removeIf(job -> chats.byId.containsKey(value(job, "chat")));
     folders.clear();
     String version = value(data, "bridgeVersion");
     if (!bridgeVersion.equals(version)) {
@@ -829,22 +839,48 @@ abstract class LibraryActivity extends Ui {
       watchNotice.setVisibility(authorized && app.watchPaused() ? View.VISIBLE : View.GONE);
   }
 
+  // A start acknowledgement can arrive before /sync, or after a newer /sync result.
+  void trackNewChat(JSONObject result) {
+    String id = value(result, "id");
+    JSONObject known = app.current("", id);
+    JSONObject latest = known == null ? result : known;
+    if (!chats.byId.containsKey(value(latest, "chat"))
+        && (running(latest) || !value(latest, "chat").isEmpty())) starts.put(id, latest);
+    filter();
+  }
+
   void onJobs(JSONObject old, JSONObject next) {
     if (!authorized || !alive()) return;
+    lastJobs = next;
     reconcileDrafts(next);
+    boolean created = false;
+    JSONArray jobs = array(next, "jobs");
+    for (int i = 0; i < jobs.length(); i++) {
+      JSONObject job = jobs.optJSONObject(i);
+      String id = value(job, "id"), chat = value(job, "chat");
+      JSONObject previous = starts.get(id);
+      if (chat.isEmpty() && running(job)) starts.put(id, job);
+      else if (previous != null) {
+        if (chat.isEmpty() || chats.byId.containsKey(chat)) starts.remove(id);
+        else {
+          created |= value(previous, "chat").isEmpty();
+          starts.put(id, job);
+        }
+      }
+    }
     showCount();
     if (page == THREAD) chatJobs(old, next);
     if (page == TASKS) buildTasks();
     if (rows != null) {
-      if (chats.paged) {
-        chats.updateJobs(array(next, "jobs"));
-        rows.notifyDataSetChanged();
+      if (chats.paged && selection().equals(displayed)) {
+        chats.updateJobs(jobs);
+        rows.updateNewChats();
       } else filter();
     }
     if (DroidApp.count(next) < DroidApp.count(old)) {
       nextLimits = 0;
       refresh(true);
-    }
+    } else if (created) refresh(false);
   }
 
   void maybeOpen() {
@@ -1121,14 +1157,24 @@ abstract class LibraryActivity extends Ui {
         });
     recentList.setOnItemClickListener(
         (parent, v, i, id) -> {
-          if (i >= rows.items.size()) return;
-          JSONObject c = rows.items.get(i);
+          if (i >= rows.getCount()) return;
+          if (i < rows.extra.size()) {
+            NewChats.Row row = rows.extra.get(i);
+            if (row.local()) open(null, null, row.folder);
+            else {
+              JSONObject job = app.current("", row.job);
+              if (job == null) job = starts.get(row.job);
+              if (job != null) goJob(job);
+            }
+            return;
+          }
+          JSONObject c = rows.items.get(i - rows.extra.size());
           open(c, null, ChatIndex.folderOf(c));
         });
     recentList.setOnItemLongClickListener(
         (parent, v, i, id) -> {
-          if (i >= rows.items.size()) return false;
-          JSONObject c = rows.items.get(i);
+          if (i < rows.extra.size() || i >= rows.getCount()) return false;
+          JSONObject c = rows.items.get(i - rows.extra.size());
           String tid = value(c, "id");
           LinearLayout l = sheet(shortText(value(c, "title"), 70));
           favoriteOption(l, tid);
@@ -1216,15 +1262,7 @@ abstract class LibraryActivity extends Ui {
       rows.items.addAll(chats.byId.values());
     } else chats.select(rows.items, folder, query, favoritesOnly ? this::favorite : null);
     showMoreChats();
-    rows.notifyDataSetChanged();
-    resultLabel.setText(
-        (searching
-                ? str(R.string.results)
-                : favoritesOnly
-                    ? str(R.string.favorites)
-                    : folder.isEmpty() ? str(R.string.recent_chats) : str(R.string.in_this_folder))
-            + "  ·  "
-            + (complete ? chats.total : rows.getCount()));
+    rows.updateNewChats();
     TextView none = (TextView) recentList.getEmptyView();
     none.setText(
         !complete && chats.paged && loadingHome
@@ -1265,6 +1303,42 @@ abstract class LibraryActivity extends Ui {
       date = add(lower, text("", 12, FAINT, false), WRAP, WRAP);
       line(item, 67);
       item.setTag(this);
+    }
+
+    void bind(NewChats.Row row) {
+      boolean failed = row.state == NewChats.State.FAILED;
+      boolean draft = row.state == NewChats.State.DRAFT;
+      int color = failed ? RED : draft ? AMBER : MINT;
+      accent = color;
+      icon.setBackground(bg(faint(color), 13));
+      icon.style(failed ? "alert" : draft ? "text" : "activity", color);
+      title.setText(searchTitle(row.title, query.trim()));
+      title.setContentDescription(row.title);
+      int label;
+      switch (row.state) {
+        case DRAFT:
+          label = R.string.new_draft;
+          break;
+        case SENDING:
+          label = R.string.sending_to_pc;
+          break;
+        case STARTING:
+          label = R.string.creating_chat;
+          break;
+        case OPEN:
+          label = R.string.open_chat;
+          break;
+        case FAILED:
+          label = R.string.chat_start_failed;
+          break;
+        default:
+          label = R.string.working;
+      }
+      lower.setVisibility(View.VISIBLE);
+      meta.setText(str(label) + "  ·  " + folderTitle(row.folder));
+      meta.setTextColor(color);
+      active.setVisibility(failed || draft || row.state == NewChats.State.OPEN ? View.GONE : View.VISIBLE);
+      date.setText(age(row.time));
     }
 
     void bind(JSONObject c) {
@@ -1321,12 +1395,48 @@ abstract class LibraryActivity extends Ui {
   final class ChatAdapter extends BaseAdapter {
     final ArrayList<JSONObject> items = new ArrayList<>();
 
-    public int getCount() {
-      return items.size();
+    List<NewChats.Row> extra = Collections.emptyList();
+
+    void updateNewChats() {
+      JSONArray jobs = array(app.snapshot, "jobs");
+      Map<String, JSONObject> pending = new LinkedHashMap<>(starts);
+      Set<String> recentFolders = new HashSet<>();
+      for (int i = 0; i < jobs.length(); i++) {
+        JSONObject job = jobs.optJSONObject(i);
+        boolean latest = recentFolders.add(value(job, "folder"));
+        if (running(job)
+            || latest && value(job, "chat").isEmpty() && job.optBoolean("recoverable")
+                && "failed".equals(value(job, "state"))) pending.put(value(job, "id"), job);
+      }
+      List<NewChats.Row> candidates = new ArrayList<>();
+      for (JSONObject job : pending.values()) {
+        String chat = value(job, "chat");
+        NewChats.State state;
+        if (chat.isEmpty()) state = running(job) ? NewChats.State.STARTING : NewChats.State.FAILED;
+        else state = running(job) ? NewChats.State.RUNNING : NewChats.State.OPEN;
+        candidates.add(
+            new NewChats.Row(
+                value(job, "folder"), value(job, "title"), value(job, "id"), chat, state,
+                job.optLong("started")));
+      }
+      extra = newChats.select(candidates, chats.byId.keySet(), folder, query, favoritesOnly);
+      int count = chats.paged && selection().equals(displayed) ? chats.total : items.size();
+      int label =
+          !query.trim().isEmpty()
+              ? R.string.results
+              : favoritesOnly
+                  ? R.string.favorites
+                  : folder.isEmpty() ? R.string.recent_chats : R.string.in_this_folder;
+      resultLabel.setText(str(label) + "  ·  " + (count + extra.size()));
+      notifyDataSetChanged();
     }
 
-    public JSONObject getItem(int i) {
-      return items.get(i);
+    public int getCount() {
+      return extra.size() + items.size();
+    }
+
+    public Object getItem(int i) {
+      return i < extra.size() ? extra.get(i) : items.get(i - extra.size());
     }
 
     public long getItemId(int i) {
@@ -1335,7 +1445,8 @@ abstract class LibraryActivity extends Ui {
 
     public View getView(int i, View reusable, ViewGroup parent) {
       ChatRow row = reusable == null ? new ChatRow() : (ChatRow) reusable.getTag();
-      row.bind(items.get(i));
+      if (i < extra.size()) row.bind(extra.get(i));
+      else row.bind(items.get(i - extra.size()));
       return row.item;
     }
   }

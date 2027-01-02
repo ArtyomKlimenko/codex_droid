@@ -93,8 +93,59 @@ public final class MainActivity extends LibraryActivity {
   }
 
   void saveDraft(Draft d) {
-    if (!d.loaded) return;
+    if (!authorized || !d.loaded) return;
+    if (d.tag.startsWith("new.")) {
+      preview(d, System.currentTimeMillis() / 1000);
+      if (rows != null) filter();
+    }
     app.cache(d.tag, packDraft(d));
+  }
+
+  private void preview(Draft d, long time) {
+    String text = shortText(d.text.trim(), 105).replace('\n', ' ').replace('\r', ' ');
+    if (text.isEmpty() && !d.files.isEmpty()) text = str(R.string.attachments);
+    newChats.draft(d.tag.substring(4), text, d.retry, d.submitting, time);
+  }
+
+  // Include drafts written before the list existed. The encrypted files remain the only
+  // persistent copy. Check each catalog folder (and the default directory) once per session.
+  @Override
+  void setIndex(JSONObject data) {
+    super.setIndex(data);
+    if (!authorized || demoSession) return;
+    List<String> missing = new ArrayList<>();
+    if (newChats.scan("")) missing.add("");
+    for (String id : folders.keySet()) if (newChats.scan(id)) missing.add(id);
+    if (missing.isEmpty()) return;
+    int auth = app.authGeneration;
+    app.disk.execute(
+        () -> {
+          Map<Draft, Long> found = new LinkedHashMap<>();
+          for (String id : missing) {
+            if (auth != app.authGeneration || app.api.token.isEmpty()) return;
+            try {
+              Draft d = new Draft(DraftStore.key("", "", id));
+              if (readDraft(d)) found.put(d, app.api.modified(d.tag) / 1000);
+            } catch (Exception ignored) {
+              // Opening the draft retries the read and reports an error without overwriting it.
+            }
+          }
+          if (found.isEmpty()) return;
+          app.ui.post(
+              () -> {
+                if (auth != app.authGeneration || !alive()) return;
+                for (Map.Entry<Draft, Long> entry : found.entrySet()) {
+                  Draft d = entry.getKey();
+                  if (drafts.containsKey(d.tag)) continue;
+                  preview(d, entry.getValue());
+                  if (d.submitted != null) {
+                    drafts.put(d.tag, d);
+                    confirmFromSync(d);
+                  }
+                }
+                filter();
+              });
+        });
   }
 
   String packDraft(Draft d) {
@@ -137,6 +188,7 @@ public final class MainActivity extends LibraryActivity {
       return;
     }
     String saved = packDraft(d);
+    if (source.startsWith("new.")) newChats.draft(source.substring(4), "", "", false, 0);
     drafts.remove(source, d);
     d.tag = target;
     drafts.putIfAbsent(target, d);
@@ -155,10 +207,34 @@ public final class MainActivity extends LibraryActivity {
         });
   }
 
+  private boolean saveScheduled;
+
   final Runnable saveLater =
       () -> {
+        saveScheduled = false;
         if (page == THREAD && draft != null) saveDraft(draft);
       };
+
+  // Disk executor only. A read failure must never become an empty draft on pause.
+  private boolean readDraft(Draft d) throws Exception {
+    String saved = app.api.demo == null ? app.api.read(d.tag) : "";
+    if (!saved.isEmpty()) {
+      JSONObject data = new JSONObject(saved);
+      d.text = value(data, "text");
+      d.retry = value(data, "retry");
+      d.signature = value(data, "signature");
+      d.submitted = data.optJSONObject("submitted");
+      d.override = data.optBoolean("override");
+      d.fullAccess = data.optBoolean("fullAccess");
+      d.mode = value(data, "mode");
+      d.model = value(data, "model");
+      d.effort = value(data, "effort");
+      JSONArray fs = array(data, "files");
+      for (int i = 0; i < fs.length(); i++) d.files.add(fs.optJSONObject(i));
+    }
+    d.loaded = true;
+    return !saved.isEmpty();
+  }
 
   void loadDraft(String tag) {
     draft = drafts.get(tag);
@@ -172,14 +248,16 @@ public final class MainActivity extends LibraryActivity {
     int g = generation;
     app.disk.execute(
         () -> {
-          String saved = app.api.get(tag);
-          JSONObject object;
+          Draft saved = new Draft(tag);
           try {
-            object = new JSONObject(saved);
-          } catch (Exception e) {
-            object = obj();
+            readDraft(saved);
+          } catch (Exception ignored) {
+            app.ui.post(
+                () -> {
+                  if (here(g) && d == draft) message(str(R.string.draft_read_failed), true);
+                });
+            return;
           }
-          final JSONObject data = object;
           app.ui.post(
               () -> {
                 if (!here(g) || d != draft) return;
@@ -187,18 +265,8 @@ public final class MainActivity extends LibraryActivity {
                   loadDraft(d.tag);
                   return;
                 }
-                d.text = value(data, "text");
-                d.retry = value(data, "retry");
-                d.signature = value(data, "signature");
-                d.submitted = data.optJSONObject("submitted");
-                d.override = data.optBoolean("override");
-                d.fullAccess = data.optBoolean("fullAccess");
-                d.mode = value(data, "mode");
-                d.model = value(data, "model");
-                d.effort = value(data, "effort");
-                JSONArray fs = array(data, "files");
-                for (int i = 0; i < fs.length(); i++) d.files.add(fs.optJSONObject(i));
-                d.loaded = true;
+                draft = saved;
+                drafts.put(tag, draft);
                 applyDraft();
               });
         });
@@ -337,6 +405,7 @@ public final class MainActivity extends LibraryActivity {
       body.getViewTreeObserver().removeOnGlobalLayoutListener(fitComposer);
     fitComposer = null;
     timer.removeCallbacks(saveLater);
+    saveScheduled = false;
     if (draft != null) {
       if (draft.text.isEmpty() && draft.files.isEmpty() && draft.submitted == null)
         draft.fullAccess = false;
@@ -367,6 +436,8 @@ public final class MainActivity extends LibraryActivity {
 
   @Override
   protected void onPause() {
+    timer.removeCallbacks(saveLater);
+    saveScheduled = false;
     if (page == THREAD && draft != null) saveDraft(draft);
     super.onPause();
   }
@@ -678,10 +749,13 @@ public final class MainActivity extends LibraryActivity {
     input.addTextChangedListener(
         new Change() {
           public void changed(String s) {
-            if (draft == null || !draft.loaded) return;
+            if (draft == null || !draft.loaded || s.equals(draft.text)) return;
             draft.text = s;
-            timer.removeCallbacks(saveLater);
-            timer.postDelayed(saveLater, 650);
+            // Keep a bounded save interval even while the user is continuously typing.
+            if (!saveScheduled) {
+              saveScheduled = true;
+              timer.postDelayed(saveLater, 400);
+            }
             renderControls(true);
           }
         });
@@ -2149,9 +2223,9 @@ public final class MainActivity extends LibraryActivity {
     } catch (Exception x) {
       return;
     }
+    d.submitting = true;
     saveDraft(d);
     hideKeyboard();
-    d.submitting = true;
     d.error = "";
     message(str(R.string.sending_request_to_pc), false);
     renderControls();
@@ -2162,11 +2236,12 @@ public final class MainActivity extends LibraryActivity {
         () -> app.api.call(fullAccess ? "start_full" : "start", payload),
         result -> {
           app.submitting = Math.max(0, app.submitting - 1);
-          d.submitting = false;
+          if (!key.equals(d.retry)) return; // A sync already confirmed this request.
           confirmStart(d, key, result);
         },
         ex -> {
           app.submitting = Math.max(0, app.submitting - 1);
+          if (!key.equals(d.retry)) return;
           d.submitting = false;
           if (confirmFromSync(d)) return;
           d.error = explain(ex);
@@ -2195,11 +2270,8 @@ public final class MainActivity extends LibraryActivity {
   }
 
   private boolean confirmFromSync(Draft d) {
-    if (!d.loaded
-        || d.submitting
-        || d.submitted == null
-        || d.retry.isEmpty()
-        || app.api.demo != null) return false;
+    // An authenticated job with the same request ID also acknowledges a slow /start.
+    if (!d.loaded || d.submitted == null || d.retry.isEmpty() || app.api.demo != null) return false;
     JSONObject result = app.current("", d.retry);
     if (result == null) return false;
     confirmStart(d, d.retry, result);
@@ -2209,6 +2281,7 @@ public final class MainActivity extends LibraryActivity {
   private void confirmStart(Draft d, String key, JSONObject result) {
     JSONObject sent = d.submitted;
     if (sent == null || !key.equals(d.retry) || !key.equals(value(result, "id"))) return;
+    d.submitting = false;
     String old = d.tag;
     boolean sameText = digest(d.text).equals(value(sent, "text"));
     String raw = sameText ? d.text : "";
@@ -2223,6 +2296,7 @@ public final class MainActivity extends LibraryActivity {
     d.fullAccess = false;
     accepted(d, key, value(result, "chat"));
     if (!alive()) return;
+    if (!old.startsWith("draft.")) trackNewChat(result);
     if (draft == d && page == THREAD) {
       jid = key;
       localJob = result;

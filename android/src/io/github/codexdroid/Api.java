@@ -156,6 +156,10 @@ final class Api implements DraftStore.Cache {
     return new String(cipher.doFinal(data, 12, data.length - 12), StandardCharsets.UTF_8);
   }
 
+  long modified(String tag) throws GeneralSecurityException {
+    return location(tag).lastModified();
+  }
+
   String get(String tag) {
     if (demo != null) return "";
     try {
