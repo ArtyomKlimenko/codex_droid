@@ -27,7 +27,7 @@ Codex Droid is an independent, self-hosted Android companion for [OpenAI Codex](
 
 **Already on 1.0.0 or 1.1.0?** These versions check the paired PC. Use the [one-time command in the 1.2.0 release notes](https://github.com/ArtyomKlimenko/codex_droid/releases/tag/v1.2.0) to offer the upgrade from your computer. Keep your existing bridge and pairing. [Update details](docs/SETUP.md#updating)
 
-**New in 1.5.1.** The updated PC bridge groups large chat libraries faster, uses less memory when you scroll through long conversations and cleans up interrupted transfers. To get these improvements, update the bridge using the [quick start](#quick-start). Your existing pairing still works.
+**New in 1.5.2.** Open **Chats** to resume a new draft, including a draft saved in 1.5.1. Each folder and the default working directory have their own draft. After you send, you can reopen the request while the PC creates the chat. If the PC could not start it, open the failed request and tap **Restore draft**. Only you can send it again. The 1.5.1 PC bridge supports these changes.
 
 **Full access.** With version 1.5.0 or later on both devices, choose **Access → Full access** before sending your first message in a new chat. This uses the same unsandboxed mode as Codex Desktop.
 
@@ -46,7 +46,7 @@ For real tasks, use your own computer with Codex CLI, Python 3.11+ and [pipx](ht
 1. **On your computer**, [install Codex CLI](https://developers.openai.com/codex/cli/), sign in with `codex login` and check that `codex` works. Install the bridge from this release. When upgrading, let active jobs finish, stop the bridge and add `--force`. From a source checkout, use `pipx install .`.
 
    ```bash
-   pipx install "https://github.com/ArtyomKlimenko/codex_droid/releases/download/v1.5.1/codex_droid-1.5.1-py3-none-any.whl"
+   pipx install "https://github.com/ArtyomKlimenko/codex_droid/releases/download/v1.5.2/codex_droid-1.5.2-py3-none-any.whl"
    ```
 
 2. For home Wi-Fi, run `codex-droid` in your project directory. Choose the computer's private IPv4 address when prompted. Keep the terminal open. To specify the address directly, run `codex-droid --host 192.168.1.5` using **your** PC's address.
