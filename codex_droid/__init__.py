@@ -1,4 +1,4 @@
 """Local Codex bridge for the Codex Droid Android app."""
 
-__version__ = "1.5.2"
-VERSION_CODE = 8
+__version__ = "1.5.3"
+VERSION_CODE = 9

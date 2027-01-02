@@ -60,6 +60,16 @@ Use a dedicated emulator for testing. A development key cannot install over a pu
 
 6. On an isolated profile, switch a paired phone from a private address to a test relay with the same PC key. Check that the draft survives, the phone rejects another key without sending its credential, and a disconnected SSH link recovers. Test the final configuration on mobile data with Wi-Fi off.
 
+### Chat and attachment regression checks
+
+Use a disposable phone, bridge profile and files. Serve test web links from a loopback HTTP fixture accessible through the emulator.
+
+- Start a chat while scrolled down, type a draft and go back. Reopen it from the top of Chats. Delay the next task sync, send once and refresh the library after the PC assigns the thread. Check for one row and one run. Repeat with the previous bridge.
+- Give three chats identical titles in one project and another the same title in a different project. Expand the first group, open distinct histories, then check search, favorites, a manually moved chat and one with no project. Check an empty project and two projects sharing one directory.
+- Tap links in a sent message, a quoted or bold reply, a table and the end of a long reply. Include a URL with balanced parentheses, query parameters, a fragment and punctuation after it. Check the browser destination and request count. Long press to select, scroll, and tap outside a link. None of those gestures should navigate.
+- Cancel the picker. Add a photo, interrupt a document upload, retry and restart Android. Verify the draft and both attachments. Compare received bytes with the originals. Select multiple documents, remove one, and verify only retained files arrive. Check that a file over 25 MB is rejected before upload.
+- Open a returned file from both its label and its card. Cancel the first save, retry, and compare the saved bytes. Check that a missing file cannot open an unrelated attachment.
+
 ## Release notes for maintainers
 
 The phone must be able to discover and install the next release in the app. GitHub CI only builds a debug APK. For each stable release follow this checklist.
