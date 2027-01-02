@@ -35,7 +35,7 @@ abstract class LibraryActivity extends Ui {
   private static final int PAGE_SIZE = 128;
   int pendingHome;
   private boolean loadingHome, pageError, tooLarge;
-  private String displayed = "";
+  private String displayed = "", expandedChat = "";
   private JSONObject baseHome;
   private String bridgeVersion = "";
   private TextView moreChats, limitsLabel, limitsValue;
@@ -591,6 +591,7 @@ abstract class LibraryActivity extends Ui {
   void disconnected() {
     authorized = false;
     newChats.clear();
+    expandedChat = "";
     starts.clear();
     lastJobs = obj();
     checkingLimits = false;
@@ -638,6 +639,12 @@ abstract class LibraryActivity extends Ui {
 
   void setIndex(JSONObject data) {
     chats.load(data);
+    JSONObject bindings = data.optJSONObject("jobChats");
+    if (bindings != null)
+      for (Iterator<String> ids = bindings.keys(); ids.hasNext(); ) {
+        String id = ids.next();
+        newChats.confirm(id, value(bindings, id));
+      }
     starts.values().removeIf(job -> chats.byId.containsKey(value(job, "chat")));
     folders.clear();
     String version = value(data, "bridgeVersion");
@@ -697,6 +704,12 @@ abstract class LibraryActivity extends Ui {
     String searchText = query.trim(), project = folder;
     boolean pinned = favoritesOnly, paging = chats.paged;
     boolean refreshProjects = page == FOLDERS && project.isEmpty();
+    List<String> awaiting = new ArrayList<>();
+    for (JSONObject job : starts.values()) {
+      String id = value(job, "id");
+      if (running(job) && value(job, "chat").isEmpty() && newChats.awaiting(id)) awaiting.add(id);
+    }
+    int route = app.api.routeVersion;
     loadingHome = true;
     pageError = tooLarge = false;
     if (force) {
@@ -721,10 +734,28 @@ abstract class LibraryActivity extends Ui {
               args.put("favorites", selected);
             }
           }
-          return app.api.call("home", args);
+          if (!awaiting.isEmpty()) args.put("linkJobs", true);
+          JSONObject home = app.api.call("home", args);
+          if (!awaiting.isEmpty() && !home.has("jobChats") && array(home, "chats").length() > 0) {
+            // Older bridges expose the binding only through the individual task.
+            // Never infer identity from a title, including two identical requests.
+            JSONObject bindings = obj();
+            for (String id : awaiting) {
+              if (route != app.api.routeVersion) break;
+              try {
+                JSONObject job = app.api.call("job", obj("id", id));
+                if (id.equals(value(job, "id"))) bindings.put(id, value(job, "chat"));
+              } catch (IOException e) {
+                if (e instanceof Api.Error && ((Api.Error) e).status == 401) throw e;
+                break; // Keep a successful page. The next sync can still resolve the job.
+              }
+            }
+            home.put("jobChats", bindings);
+          }
+          return home;
         },
         data -> {
-          if (!alive() || request != pendingHome) return;
+          if (!alive() || request != pendingHome || route != app.api.routeVersion) return;
           loadingHome = false;
           setIndex(data);
           displayed = chats.paged ? key : "";
@@ -1261,6 +1292,13 @@ abstract class LibraryActivity extends Ui {
       rows.items.clear();
       rows.items.addAll(chats.byId.values());
     } else chats.select(rows.items, folder, query, favoritesOnly ? this::favorite : null);
+    rows.groups = new RecentGroups();
+    if (page == RECENT && folder.isEmpty() && !searching && !favoritesOnly) {
+      for (JSONObject c : rows.items)
+        rows.groups.add(value(c, "id"), ChatIndex.folderOf(c), value(c, "title"));
+      rows.items.clear();
+      for (String id : rows.groups.visible(expandedChat)) rows.items.add(chats.byId.get(id));
+    }
     showMoreChats();
     rows.updateNewChats();
     TextView none = (TextView) recentList.getEmptyView();
@@ -1281,8 +1319,8 @@ abstract class LibraryActivity extends Ui {
   class ChatRow {
     final LinearLayout item = col();
     final Ink icon;
-    final TextView title, meta, date;
-    final LinearLayout lower;
+    final TextView title, project, meta, date, expand;
+    final LinearLayout lower, projectLine;
     final View active;
     int accent;
 
@@ -1293,7 +1331,18 @@ abstract class LibraryActivity extends Ui {
       icon = add(r, symbol("chat", MINT, 21), 39, 39);
       space(r, 12);
       LinearLayout c = add(r, col(), 0, WRAP, 1);
-      title = limit(label(c, "", 16, TEXT, true), 2);
+      LinearLayout heading = add(c, row(), MATCH, WRAP);
+      LinearLayout names = add(heading, col(), 0, WRAP, 1);
+      title = limit(label(names, "", 16, TEXT, true), 2);
+      projectLine = add(names, row(), MATCH, WRAP);
+      pad(projectLine, 0, 4, 0, 0);
+      add(projectLine, symbol("folder", BLUE, 14), 15, 16);
+      space(projectLine, 5);
+      project = add(projectLine, limit(text("", 13, BLUE, false), 1), 0, WRAP, 1);
+      expand = add(heading, middle(text("", 14, MINT, true)), WRAP, 48);
+      expand.setMinimumWidth(dp(48));
+      pad(expand, 6, 0, 6, 0);
+      inset(expand, 4, 0, 0, 0);
       lower = add(c, row(), MATCH, WRAP);
       pad(lower, 0, 6, 0, 0);
       active = add(lower, point(MINT), 7, 7);
@@ -1305,7 +1354,16 @@ abstract class LibraryActivity extends Ui {
       item.setTag(this);
     }
 
+    void bindProject(String fid) {
+      String name = value(folders.get(fid), "title");
+      boolean visible = folder.isEmpty() && !fid.isEmpty() && !fid.equals("loose") && !name.isEmpty();
+      projectLine.setVisibility(visible ? View.VISIBLE : View.GONE);
+      project.setText(visible ? name : "");
+      expand.setVisibility(View.GONE);
+    }
+
     void bind(NewChats.Row row) {
+      bindProject(row.folder);
       boolean failed = row.state == NewChats.State.FAILED;
       boolean draft = row.state == NewChats.State.DRAFT;
       int color = failed ? RED : draft ? AMBER : MINT;
@@ -1335,14 +1393,32 @@ abstract class LibraryActivity extends Ui {
           label = R.string.working;
       }
       lower.setVisibility(View.VISIBLE);
-      meta.setText(str(label) + "  ·  " + folderTitle(row.folder));
+      meta.setText(str(label));
       meta.setTextColor(color);
       active.setVisibility(failed || draft || row.state == NewChats.State.OPEN ? View.GONE : View.VISIBLE);
       date.setText(age(row.time));
     }
 
     void bind(JSONObject c) {
+      bindProject(ChatIndex.folderOf(c));
       String tid = value(c, "id");
+      int count = rows.groups.count(tid);
+      if (count > 1) {
+        boolean open = tid.equals(expandedChat);
+        expand.setVisibility(View.VISIBLE);
+        expand.setText(count + (open ? " ▴" : " ▾"));
+        expand.setContentDescription(
+            open ? str(R.string.collapse_chats) : getString(R.string.expand_chats, count));
+        touch(
+            expand,
+            GREEN,
+            13,
+            () -> {
+              expandedChat = open ? "" : tid;
+              filter();
+            });
+        expand.setFocusable(false);
+      }
       boolean saved = favorite(tid);
       int color = saved ? AMBER : MINT;
       if (accent != color) {
@@ -1394,6 +1470,7 @@ abstract class LibraryActivity extends Ui {
 
   final class ChatAdapter extends BaseAdapter {
     final ArrayList<JSONObject> items = new ArrayList<>();
+    RecentGroups groups = new RecentGroups();
 
     List<NewChats.Row> extra = Collections.emptyList();
 

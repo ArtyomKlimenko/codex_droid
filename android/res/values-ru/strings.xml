@@ -71,6 +71,8 @@
     <string name="results">"Найдено"</string>
     <string name="favorites">"Избранное"</string>
     <string name="recent_chats">"Недавние чаты"</string>
+    <string name="expand_chats">"Показать чаты с таким названием (%1$d)"</string>
+    <string name="collapse_chats">"Свернуть чаты с таким названием"</string>
     <string name="in_this_folder">"В папке"</string>
     <string name="loading_chats">"Загружаю чаты…"</string>
     <string name="no_matches">"Совпадений нет"</string>

@@ -71,6 +71,8 @@
     <string name="results">"Results"</string>
     <string name="favorites">"Favorites"</string>
     <string name="recent_chats">"Recent chats"</string>
+    <string name="expand_chats">"Show chats with this title (%1$d)"</string>
+    <string name="collapse_chats">"Collapse chats with this title"</string>
     <string name="in_this_folder">"In this folder"</string>
     <string name="loading_chats">"Loading chats…"</string>
     <string name="no_matches">"No matches"</string>

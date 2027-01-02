@@ -18,6 +18,7 @@ class MobileState(unittest.TestCase):
                 "Endpoint.java",
                 "DraftStore.java",
                 "NewChats.java",
+                "RecentGroups.java",
                 "ExportFile.java",
                 "UpdateState.java",
                 "HistoryState.java",

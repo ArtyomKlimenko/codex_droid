@@ -113,6 +113,16 @@ class DroidApi(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.s.pairing.valid(self.secret))
         await self.post("pair", payload, anon=True)
 
+    async def test_home_identifies_new_chat_before_next_sync(self):
+        started = await self.task("distinct title for new chat", chat="")
+        done = await self.wait(started, "done")
+        page = await self.post("home", dict(pageSize=10, force=True, linkJobs=True))
+        self.assertIn(done["chat"], {c["id"] for c in page["chats"]})
+        self.assertEqual(page["jobChats"], {started["id"]: done["chat"]})
+        self.assertNotIn("jobChats", await self.post("home", dict(pageSize=10)))
+        other = await self.post("home", dict(pageSize=10, query="Погоды", linkJobs=True))
+        self.assertEqual(other["jobChats"], {})
+
     async def test_authorization(self):
         await self.post("home", status=401, anon=True)
         await self.post("start", status=401, anon=True)

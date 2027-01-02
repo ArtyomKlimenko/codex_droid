@@ -313,6 +313,15 @@ class Service:
                                 job.get("ended", 0) if job["state"] == "done" else 0,
                             )
                     result = await self.lib.home(data.get("force") is True, options=data, activity=activity)
+                    if data.get("linkJobs") is True:
+                        # The library may acquire the thread before the phone's next /sync.
+                        # Read the bindings after home() and keep job contents out of the list.
+                        visible = {row["id"] for row in result["chats"]}
+                        result["jobChats"] = {
+                            job["id"]: job["chat"]
+                            for job in (*self.jobs.recent.values(), *self.jobs.live.values())
+                            if job.get("chat") in visible
+                        }
                     result["bridgeVersion"] = VERSION_NAME
                     if data.get("checkUpdate") is True:
                         with contextlib.suppress(Problem, OSError):

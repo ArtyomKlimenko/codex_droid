@@ -33,6 +33,7 @@ final class NewChats {
   }
 
   private final Map<String, Row> drafts = new LinkedHashMap<>();
+  private final Map<String, String> assigned = new HashMap<>();
   private final Set<String> scanned = new HashSet<>();
 
   boolean scan(String folder) {
@@ -41,7 +42,16 @@ final class NewChats {
 
   void clear() {
     drafts.clear();
+    assigned.clear();
     scanned.clear();
+  }
+
+  boolean awaiting(String job) {
+    return !job.isEmpty() && !assigned.containsKey(job);
+  }
+
+  void confirm(String job, String chat) {
+    if (!job.isEmpty() && !chat.isEmpty()) assigned.put(job, chat);
   }
 
   void draft(String folder, String preview, String retry, boolean sending, long time) {
@@ -59,10 +69,12 @@ final class NewChats {
     Set<String> acknowledged = new HashSet<>(), shown = new HashSet<>();
     String search = query.trim().toLowerCase(Locale.ROOT);
     for (Row job : jobs) {
-      acknowledged.add(job.job);
-      if (!job.chat.isEmpty() && (chats.contains(job.chat) || !shown.add(job.chat))) continue;
+      if (!acknowledged.add(job.job)) continue;
+      String id = job.chat.isEmpty() ? assigned.getOrDefault(job.job, "") : job.chat;
+      if (!id.isEmpty() && (chats.contains(id) || !shown.add(id))) continue;
       rows.add(job);
     }
+    assigned.keySet().retainAll(acknowledged);
     for (Row draft : drafts.values())
       if (draft.job.isEmpty() || !acknowledged.contains(draft.job)) rows.add(draft);
     rows.removeIf(

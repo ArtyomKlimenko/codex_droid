@@ -45,6 +45,7 @@ public final class MainActivity extends LibraryActivity {
   HistoryState threadState = new HistoryState();
   TextView historyNotice;
   ViewTreeObserver.OnGlobalLayoutListener fitComposer;
+  private boolean openedNewChat;
   boolean loadingModels, wantModels, wantEffort, remoteChecking, answered, modeChosen, compact;
   String mode = "";
   long checkedLive;
@@ -431,6 +432,18 @@ public final class MainActivity extends LibraryActivity {
       cancelRecording(true);
       return;
     }
+    if (page == THREAD && openedNewChat && draft != null
+        && (!tid.isEmpty() || !jid.isEmpty() || !draft.text.trim().isEmpty()
+            || !draft.files.isEmpty() || draft.transfers > 0 || draft.submitting)) {
+      // A new draft or sent request lives at the top, even if New was tapped far down a list.
+      listStart = listOffset = 0;
+      query = "";
+      favoritesOnly = false;
+      if (origin != FOLDERS || folder.isEmpty() || !folder.equals(fid)) {
+        origin = RECENT;
+        folder = "";
+      }
+    }
     super.onBackPressed();
   }
 
@@ -566,6 +579,7 @@ public final class MainActivity extends LibraryActivity {
 
   @Override
   void enterChat(JSONObject chat, JSONObject job, String target) {
+    openedNewChat = chat == null && job == null;
     tid = value(chat, "id");
     fid = target;
     jid = value(job, "id");

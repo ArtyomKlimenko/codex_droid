@@ -86,6 +86,17 @@ public final class MobileStateTest {
     index.draft("one", "A different draft", "", false, 15);
     rows = index.select(Collections.singleton(pending), noChats, "one", "", false);
     assert rows.size() == 2 && rows.get(0).local();
+    assert index.awaiting("request");
+    index.confirm("request", "thread");
+    assert !index.awaiting("request");
+    rows = index.select(Arrays.asList(pending, pending), Collections.singleton("thread"), "one", "", false);
+    assert rows.size() == 1 && rows.get(0).local();
+    rows = index.select(Collections.singleton(pending), Collections.singleton("other"), "one", "", false);
+    assert rows.size() == 2;
+    NewChats.Row similar =
+        new NewChats.Row("one", "Sending", "another", "", NewChats.State.STARTING, 12);
+    rows = index.select(Arrays.asList(pending, similar), Collections.singleton("thread"), "one", "", false);
+    assert rows.size() == 2 && rows.get(1) == similar;
     NewChats.Row assigned =
         new NewChats.Row("one", "Sending", "request", "thread", NewChats.State.RUNNING, 12);
     List<NewChats.Row> jobs = Arrays.asList(assigned, assigned);
@@ -96,6 +107,30 @@ public final class MobileStateTest {
     assert index.select(none, noChats, "one", "", false).isEmpty();
     index.clear();
     assert index.scan("") && index.select(none, noChats, "", "", false).isEmpty();
+  }
+
+  static void recentGroups() {
+    RecentGroups groups = new RecentGroups();
+    groups.add("a", "project1", "План");
+    groups.add("b", "project2", "План");
+    groups.add("c", "project1", "План");
+    groups.add("d", "project1", "План на завтра");
+    groups.add("e", "loose", "План");
+    groups.add("f", "loose", "План");
+    assert groups.visible("").equals(Arrays.asList("a", "b", "d", "e"));
+    assert groups.count("a") == 2 && groups.count("b") == 1;
+    assert groups.visible("a").equals(Arrays.asList("a", "c", "b", "d", "e"));
+    groups.add("g", "project1", "План");
+    assert groups.visible("a").equals(Arrays.asList("a", "c", "g", "b", "d", "e"));
+    assert groups.count("a") == 3;
+    assert groups.visible("e").equals(Arrays.asList("a", "b", "d", "e", "f"));
+    groups = new RecentGroups();
+    String truncated = String.join("", Collections.nCopies(180, "x"));
+    groups.add("x", "project1", truncated);
+    groups.add("y", "project1", truncated);
+    groups.add("z", "", "Unknown");
+    groups.add("q", "", "Unknown");
+    assert groups.visible("").equals(Arrays.asList("x", "y", "z", "q"));
   }
 
   static void exports() throws Exception {
@@ -294,6 +329,7 @@ public final class MobileStateTest {
     assert UsageSummary.legacy("Other\n1d · 75% left, resets later").isEmpty();
     drafts();
     newChats();
+    recentGroups();
     exports();
     updates();
     history();
